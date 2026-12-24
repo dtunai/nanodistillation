@@ -3,7 +3,7 @@
  * The C build (nd_cpu.c) and the CUDA build (nd_cuda.cu) include this file once per real type. The includer defines
  *   ND_REAL            float or double
  *   ND_(name)          the name with the type's suffix, for example name##_f32
- *   ND_EXP, ND_LOG     exp and log for ND_REAL;  ND_LOGD: log for double
+ *   ND_EXP, ND_LOG1P   exp and log1p for ND_REAL;  ND_LOGD: log for double
  *   ND_BIG             the largest finite ND_REAL
  *   ND_FN              the qualifiers of a function: static inline, with __device__ on CUDA
  *
@@ -48,8 +48,9 @@
  *   d loss / d s_j = (1 / T) (a_j - p_j sum_v a_v).
  *
  * Without a cap this is p - q for the forward KL, p_j (log p_j - log q_j - loss) for the reverse KL and
- * (1 - alpha) p_j (log(p_j / m_j) - KL(p || m)) for the mixture. A term that is capped, or that was not a finite
- * number, has a_v = 0, and the sum of the adjoints is taken as it is, so the formula holds with the cap as well.
+ * (1 - alpha) p_j (log(p_j / m_j) - KL(p || m)) for the mixture. A term that is capped, or a part of it that was not a
+ * finite number, has no derivative, and the sum of the adjoints is taken as it is, so the formula holds with the
+ * cap as well.
  * ------------------------------------------------------------------------------------------------------------- */
 
 typedef struct {
@@ -57,6 +58,7 @@ typedef struct {
     ND_REAL *loss, *grad; /* where this row's loss and gradient go; either may be null */
     long long v;
     ND_REAL it, alpha, cap, scale; /* 1 / T; alpha; the cap; the row's upstream gradient times 1 / T */
+    ND_REAL log_alpha, log_rest; /* log alpha and log(1 - alpha), for the mixture */
     int has_cap, skip; /* skip: only a gradient is asked for and the upstream gradient is zero, as on a masked row */
 } ND_(nd_dd);
 
@@ -69,6 +71,8 @@ ND_FN ND_(nd_dd) ND_(nd_dd_row)(const ND_REAL *s, const ND_REAL *t, const ND_REA
     c.v = v;
     c.it = (ND_REAL)inv_temp;
     c.alpha = (ND_REAL)alpha;
+    c.log_alpha = (ND_REAL)(alpha > 0 ? ND_LOGD(alpha) : 0);
+    c.log_rest = (ND_REAL)(alpha < 1 ? ND_LOGD(1 - alpha) : 0);
     c.cap = (ND_REAL)cap;
     c.has_cap = has_cap;
     c.scale = g ? g[row] * c.it : c.it;
@@ -76,32 +80,43 @@ ND_FN ND_(nd_dd) ND_(nd_dd_row)(const ND_REAL *s, const ND_REAL *t, const ND_REA
     return c;
 }
 
-/* One vocabulary entry: its term f, the adjoint a = d f / d log p, and p. The order of the checks is the order of the
- * PyTorch reference: a NaN counts as 0 and an infinity as the largest finite number, both with a zero derivative
- * (torch.nan_to_num); then the cap, with a zero derivative at and above it (torch.clamp). */
+/* One weighted log-ratio, w (log num - log den), as torch.nan_to_num leaves it: 0 where it is not a number, which is
+ * where the weight is 0 and the ratio is not finite (0 log 0 = 0), and the largest finite number where it is
+ * infinite. *plain is 0 in both cases: such a term is held constant, so it has no derivative. */
+ND_FN ND_REAL ND_(nd_dd_part)(ND_REAL w, ND_REAL diff, int *plain) {
+    const ND_REAL x = w * diff;
+    *plain = 0;
+    if (x != x) return 0;
+    if (x - x != 0) return x > 0 ? ND_BIG : -ND_BIG;
+    *plain = 1;
+    return x;
+}
+
+/* One vocabulary entry: its term f, the adjoint a = d f / d log p, and p. The mixture is the sum of two parts, the
+ * student's and the teacher's, and each is cleaned on its own: where one distribution gives a token no probability
+ * the other's part still counts. Then the cap, with a zero derivative at and above it (torch.clamp). */
 ND_FN void ND_(nd_dd_term)(const ND_(nd_dd) *c, long long j, const double *r, ND_REAL *f_out, ND_REAL *a_out, ND_REAL *p_out) {
     const ND_REAL lp = (c->s[j] - (ND_REAL)r[ND_R_MAX_S]) * c->it - (ND_REAL)r[ND_R_LOGZ_S];
     const ND_REAL lq = (c->t[j] - (ND_REAL)r[ND_R_MAX_T]) * c->it - (ND_REAL)r[ND_R_LOGZ_T];
     const ND_REAL p = ND_EXP(lp), q = ND_EXP(lq);
     ND_REAL f, a;
+    int plain;
     if (c->alpha == 0) {
-        f = q * (lq - lp);
-        a = -q;
+        f = ND_(nd_dd_part)(q, lq - lp, &plain);
+        a = plain ? -q : 0;
     } else if (c->alpha == 1) {
-        f = p * (lp - lq);
-        a = f + p;
+        f = ND_(nd_dd_part)(p, lp - lq, &plain);
+        a = plain ? f + p : 0;
     } else {
-        const ND_REAL lm = ND_LOG((1 - c->alpha) * p + c->alpha * q);
-        const ND_REAL ks = p * (lp - lm), kt = q * (lq - lm);
+        /* log m = log((1 - alpha) p + alpha q), taken in log space: the sum of the two probabilities can round to
+         * 0 while one of them is still a number, and its logarithm would then be minus infinity */
+        const ND_REAL us = c->log_rest + lp, ut = c->log_alpha + lq;
+        const ND_REAL hi = us > ut ? us : ut, lo = us > ut ? ut : us;
+        const ND_REAL lm = hi + ND_LOG1P(ND_EXP(lo - hi));
+        int plain_t;
+        const ND_REAL ks = ND_(nd_dd_part)(p, lp - lm, &plain), kt = ND_(nd_dd_part)(q, lq - lm, &plain_t);
         f = ks + c->alpha * (kt - ks);
-        a = (1 - c->alpha) * ks;
-    }
-    if (f != f) {
-        f = 0;
-        a = 0;
-    } else if (f - f != 0) {
-        f = f > 0 ? ND_BIG : -ND_BIG;
-        a = 0;
+        a = plain ? (1 - c->alpha) * ks : 0;
     }
     if (c->has_cap && !(f < c->cap)) {
         f = c->cap;

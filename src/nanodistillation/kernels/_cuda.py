@@ -91,13 +91,14 @@ def _address(tensor) -> int:
     return 0 if tensor is None else tensor.data_ptr()
 
 
-def dense(s, t, g, alpha: float, cap: float | None, inv_temp: float, want_grad: bool):
-    """Loss `[N]`, or with `want_grad` the gradient `[N, V]` for upstream gradients `g [N]`. Contiguous CUDA tensors."""
+def dense(s, t, g, alpha: float, cap: float | None, inv_temp: float, want_grad: bool, both: bool = False):
+    """Loss `[N]`, or with `want_grad` the gradient `[N, V]` for upstream gradients `g [N]`; with `both`, the loss and
+    the gradient for upstream gradients of 1, from one launch. Contiguous CUDA tensors."""
     n, v = s.shape
-    out = torch.empty((n, v) if want_grad else (n,), dtype=s.dtype, device=s.device)
-    loss, grad = (0, out.data_ptr()) if want_grad else (out.data_ptr(), 0)
-    _launch(f"nd_dense_divergence_{SUFFIX[s.dtype]}", s, n, s.data_ptr(), t.data_ptr(), _address(g), loss, grad, ctypes.c_int64(v), ctypes.c_double(alpha), ctypes.c_double(cap or 0.0), ctypes.c_int32(cap is not None), ctypes.c_double(inv_temp))
-    return out
+    loss = None if want_grad and not both else torch.empty((n,), dtype=s.dtype, device=s.device)
+    grad = torch.empty((n, v), dtype=s.dtype, device=s.device) if want_grad or both else None
+    _launch(f"nd_dense_divergence_{SUFFIX[s.dtype]}", s, n, s.data_ptr(), t.data_ptr(), 0 if both else _address(g), _address(loss), _address(grad), ctypes.c_int64(v), ctypes.c_double(alpha), ctypes.c_double(cap or 0.0), ctypes.c_int32(cap is not None), ctypes.c_double(inv_temp))
+    return (loss, grad) if both else (grad if want_grad else loss)
 
 
 def selected(s, ids, g, inv_temp: float, want_grad: bool):

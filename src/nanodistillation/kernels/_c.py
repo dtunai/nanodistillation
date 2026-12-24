@@ -1,17 +1,20 @@
 """The C build of the kernels: compiled at first use with the system compiler, loaded with ctypes.
 
 The library is cached under a name that is a hash of the sources, the compiler and the flags, and is put in place with
-an atomic rename, so threads or processes that build it at the same moment cannot see half a file. `ctypes.CDLL`
+an atomic rename, so threads or processes that build it at the same moment cannot see half a file. A library is code
+that will run, so the cache folder must belong to this user alone; otherwise a private folder of this process is used. `ctypes.CDLL`
 releases the interpreter lock for the length of a call, which is what lets a few Python threads share the rows.
 """
 
 from __future__ import annotations
 
+import atexit
 import ctypes
 import hashlib
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -55,16 +58,21 @@ def build(source: Path, flags: tuple = FLAGS, cc: str | None = None) -> Path:
         digest.update(part if isinstance(part, bytes) else part.encode())
         digest.update(b"\0")
     name = f"{source.stem}-{digest.hexdigest()[:16]}.so"
-    for folder in (cache_dir(), Path(tempfile.gettempdir()) / f"nanodistillation-{os.getuid() if hasattr(os, 'getuid') else 0}"):
-        target = folder / name
-        if target.exists():
-            return target
+    for folder in (cache_dir(), None):
         try:
-            folder.mkdir(parents=True, exist_ok=True)
+            if folder is None:  # the cache cannot be used: a folder of this process alone, readable by nobody else
+                folder = _private_folder()
+            else:
+                folder.mkdir(parents=True, exist_ok=True)
+                if not _only_ours(folder):
+                    continue  # a library is code that will run: never load one from a folder others can write to
+            target = folder / name
+            if target.exists():
+                return target
             handle, temporary = tempfile.mkstemp(dir=folder, suffix=".tmp")
             os.close(handle)
         except OSError:
-            continue  # a cache folder that cannot be written: try the next one
+            continue  # a folder that cannot be written: try the next one
         try:
             done = subprocess.run([*cc.split(), *flags, f"-I{HERE}", str(source), "-o", temporary, "-lm"], capture_output=True, text=True)
             if done.returncode != 0:
@@ -75,7 +83,28 @@ def build(source: Path, flags: tuple = FLAGS, cc: str | None = None) -> Path:
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
-    raise RuntimeError(f"no folder to keep the compiled kernels in (tried {cache_dir()} and the temporary folder)")
+    raise RuntimeError(f"no folder to keep the compiled kernels in (tried {cache_dir()} and a temporary folder)")
+
+
+_private: Path | None = None
+
+
+def _private_folder() -> Path:
+    """A folder made for this process with access for its owner only, removed when the process ends."""
+    global _private
+    if _private is None:
+        _private = Path(tempfile.mkdtemp(prefix="nanodistillation-"))
+        atexit.register(shutil.rmtree, _private, ignore_errors=True)
+    return _private
+
+
+def _only_ours(folder: Path) -> bool:
+    """Whether a folder belongs to this user and nobody else may write to it. Always true where the system has no
+    such notion (Windows)."""
+    if not hasattr(os, "getuid"):
+        return True
+    state = folder.stat()
+    return state.st_uid == os.getuid() and not state.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
 
 
 def library():
@@ -117,18 +146,19 @@ def _at(tensor, row: int, width: int):
     return None if tensor is None else tensor.data_ptr() + row * width * tensor.element_size()
 
 
-def dense(s, t, g, alpha: float, cap: float | None, inv_temp: float, want_grad: bool):
-    """Loss `[N]`, or with `want_grad` the gradient `[N, V]` for upstream gradients `g [N]`. Contiguous CPU tensors."""
+def dense(s, t, g, alpha: float, cap: float | None, inv_temp: float, want_grad: bool, both: bool = False):
+    """Loss `[N]`, or with `want_grad` the gradient `[N, V]` for upstream gradients `g [N]`; with `both`, the loss and
+    the gradient for upstream gradients of 1, from one pass over the rows. Contiguous CPU tensors."""
     n, v = s.shape
-    out = torch.empty((n, v) if want_grad else (n,), dtype=s.dtype)
+    loss = None if want_grad and not both else torch.empty((n,), dtype=s.dtype)
+    grad = torch.empty((n, v), dtype=s.dtype) if want_grad or both else None
     function = getattr(library(), f"nd_dense_divergence_{SUFFIX[s.dtype]}")
 
     def call(first, last):
-        loss, grad = (None, _at(out, first, v)) if want_grad else (_at(out, first, 1), None)
-        function(_at(s, first, v), _at(t, first, v), _at(g, first, 1), loss, grad, last - first, v, alpha, cap or 0.0, cap is not None, inv_temp)
+        function(_at(s, first, v), _at(t, first, v), None if both else _at(g, first, 1), _at(loss, first, 1), _at(grad, first, v), last - first, v, alpha, cap or 0.0, cap is not None, inv_temp)
 
     _over_rows(call, n, n * v)
-    return out
+    return (loss, grad) if both else (grad if want_grad else loss)
 
 
 def selected(s, ids, g, inv_temp: float, want_grad: bool):

@@ -12,5 +12,7 @@ extern const __device__ nd_uint3 threadIdx, blockIdx, blockDim;
 __device__ void __syncthreads();
 __device__ float expf(float);
 __device__ float logf(float);
+__device__ float log1pf(float);
+__device__ double log1p(double);
 __device__ double exp(double);
 __device__ double log(double);

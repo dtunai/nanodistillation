@@ -30,20 +30,20 @@
 #define ND_REAL float
 #define ND_(name) name##_f32
 #define ND_EXP expf
-#define ND_LOG logf
+#define ND_LOG1P log1pf
 #define ND_BIG 3.402823466e+38f
 #include "nd_kernels.h"
 ND_C_ENTRIES
 #undef ND_REAL
 #undef ND_
 #undef ND_EXP
-#undef ND_LOG
+#undef ND_LOG1P
 #undef ND_BIG
 
 #define ND_REAL double
 #define ND_(name) name##_f64
 #define ND_EXP exp
-#define ND_LOG log
+#define ND_LOG1P log1p
 #define ND_BIG 1.7976931348623157e+308
 #include "nd_kernels.h"
 ND_C_ENTRIES

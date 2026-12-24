@@ -6,7 +6,8 @@ Two functions, each with an analytic gradient with respect to the student's logi
   `objectives.divergence(log_softmax(s / T), log_softmax(t / T), alpha, pointwise_clip)`;
 - `selected_logprob(logits, token_ids, temperature)` is `log_softmax(logits / T).gather(-1, token_ids)`.
 
-Neither makes a tensor of the size of the logits in its forward pass; the backward pass makes one, the gradient. The
+Neither makes a tensor of the size of the logits beyond the gradient itself. `dense_divergence` makes the gradient
+in its forward pass when one will be asked for, so the rows are read once for both. The
 PyTorch code they stand for is still here, as `reference_dense_divergence` and `reference_selected_logprob`: it is the
 fallback, and it is what the tests compare the kernels with.
 
@@ -101,17 +102,29 @@ def _rows(tensor: torch.Tensor) -> torch.Tensor:
 
 
 class _DenseDivergence(torch.autograd.Function):
+    """With `eager` the forward pass also makes the gradient for upstream gradients of 1, in the same pass over the
+    rows, and the backward pass only scales it. Otherwise, and for a second backward pass, the kernel runs again."""
+
     @staticmethod
-    def forward(ctx, student, teacher, backend, alpha, cap, inv_temp):
+    def forward(ctx, student, teacher, backend, alpha, cap, inv_temp, eager):
         ctx.save_for_backward(student, teacher)
         ctx.settings = (backend, alpha, cap, inv_temp)
-        return backend.dense(student, teacher, None, alpha, cap, inv_temp, False)
+        ctx.ready = None
+        if not eager:
+            return backend.dense(student, teacher, None, alpha, cap, inv_temp, False)
+        loss, ctx.ready = backend.dense(student, teacher, None, alpha, cap, inv_temp, False, both=True)
+        return loss
 
     @staticmethod
     @once_differentiable
     def backward(ctx, upstream):
         (student, teacher), (backend, alpha, cap, inv_temp) = ctx.saved_tensors, ctx.settings
-        return backend.dense(student, teacher, upstream.contiguous(), alpha, cap, inv_temp, True), None, None, None, None, None
+        ready, ctx.ready = ctx.ready, None
+        if ready is not None:
+            ready.mul_(upstream.unsqueeze(-1))
+            ready[upstream == 0] = 0  # exactly zero for a row whose loss was multiplied by zero, whatever its logits
+            return ready, None, None, None, None, None, None
+        return backend.dense(student, teacher, upstream.contiguous(), alpha, cap, inv_temp, True), None, None, None, None, None, None
 
 
 class _SelectedLogprob(torch.autograd.Function):
@@ -141,7 +154,8 @@ def dense_divergence(student_logits: torch.Tensor, teacher_logits: torch.Tensor,
     student = _rows(student_logits)
     teacher = _rows(teacher_logits.detach()).to(student.dtype)
     cap = None if pointwise_clip is None else float(pointwise_clip)
-    loss = _DenseDivergence.apply(student, teacher, backend, float(alpha), cap, 1.0 / float(temperature))
+    eager = torch.is_grad_enabled() and student.requires_grad  # a gradient will be asked for: make it in the same pass
+    loss = _DenseDivergence.apply(student, teacher, backend, float(alpha), cap, 1.0 / float(temperature), eager)
     return loss.reshape(student_logits.shape[:-1])
 
 

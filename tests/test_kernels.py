@@ -16,6 +16,7 @@ path on the same inputs, which is why a comparison of the two float32 paths is g
 
 import ctypes
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -145,10 +146,9 @@ def test_leading_shape_and_other_types(device):
 
 
 def test_minus_infinity(device):
-    """Masked vocabulary entries. The loss is the reference's, operation for operation: an entry that both exclude
-    adds nothing, a term that is infinite counts as the largest finite number. The gradient equals autograd's where
-    autograd's is finite; where autograd gives NaN (it multiplies zero by infinity) the kernel gives the gradient
-    with those terms held constant, which is finite."""
+    """Masked vocabulary entries. An entry that a distribution gives no probability adds nothing for that
+    distribution, a term that is infinite counts as the largest finite number, and both are held constant, so the
+    gradient is finite. The kernel and the PyTorch code agree on the loss and on the gradient."""
     inf = float("inf")
     for dtype in (torch.float32, torch.float64):
         s0, t0 = logits(3, 9, 8, dtype, device), logits(3, 9, 9, dtype, device)
@@ -164,12 +164,76 @@ def test_minus_infinity(device):
                     got, got_grad = value_and_gradient(lambda x: kernels.dense_divergence(x, t, alpha, cap), s, torch.ones(3, device=device))
                     want, want_grad = value_and_gradient(lambda x: kernels.reference_dense_divergence(x, t, alpha, cap) if dtype == torch.float32 else divergence(torch.log_softmax(x, -1), torch.log_softmax(t, -1), alpha, cap), s, torch.ones(3, device=device))
                     assert torch.allclose(got, want, rtol=1e-5, atol=1e-6), (alpha, cap, got, want)
-                    assert bool(torch.isfinite(got_grad).all())
-                    if bool(torch.isfinite(want_grad).all()):
-                        assert torch.allclose(got_grad, want_grad, rtol=1e-4, atol=1e-6), (alpha, cap)
+                    assert bool(torch.isfinite(got_grad).all()) and bool(torch.isfinite(want_grad).all())
+                    assert torch.allclose(got_grad, want_grad, rtol=1e-4, atol=1e-6), (alpha, cap)
         loss = kernels.dense_divergence(only_s.float(), t0.float(), 0.0)
         assert bool((loss == torch.finfo(torch.float32).max).all())  # the reference's value for an infinite forward KL
         assert bool(torch.isinf(kernels.dense_divergence(two.float(), t0.float(), 0.0)).all())  # two such terms overflow, there as here
+
+
+def test_the_mixture_keeps_the_half_that_exists(device):
+    """Where one distribution gives a token no probability, the other's part of the mixture still counts: for a token
+    only the student holds, `(1 - alpha) p log(1 / (1 - alpha))`; for one only the teacher holds, `alpha q log(1 / alpha)`.
+    Written out by hand here, against the kernel and against the PyTorch code."""
+    for dtype in (torch.float32, torch.float64):
+        s, t = logits(3, 9, 26, dtype, device), logits(3, 9, 27, dtype, device)
+        for hole_in_teacher in (True, False):
+            holed_s, holed_t = s.clone(), t.clone()
+            (holed_t if hole_in_teacher else holed_s)[:, 4] = -float("inf")
+            (holed_s if hole_in_teacher else holed_t)[:, 4] = 5.0  # the other one finds that token likely
+            p, q = torch.softmax(holed_s.double(), -1), torch.softmax(holed_t.double(), -1)
+            for alpha in (0.1, 0.5, 0.9):
+                m = (1 - alpha) * p + alpha * q
+                by_hand = ((1 - alpha) * torch.where(p > 0, p * (p / m).log(), 0 * p) + alpha * torch.where(q > 0, q * (q / m).log(), 0 * q)).sum(-1)
+                one_sided = (1 - alpha) * p[:, 4] * math.log(1 / (1 - alpha)) if hole_in_teacher else alpha * q[:, 4] * math.log(1 / alpha)
+                assert bool((one_sided > 1e-4).all())  # the part an entry-wise "not a number is zero" would lose
+                for function in (kernels.dense_divergence, kernels.reference_dense_divergence):
+                    got, grad = value_and_gradient(lambda x: function(x, holed_t, alpha), holed_s, torch.ones(3, device=device))
+                    assert close(got, by_hand, TOL[got.dtype]), (function.__name__, alpha, got, by_hand)  # the PyTorch code answers in float32
+                    assert bool(torch.isfinite(grad).all()) and (hole_in_teacher or bool((grad[:, 4] == 0).all()))
+
+
+def test_float32_where_the_mixture_would_underflow(device):
+    """With logits this far apart most probabilities are below what float32 can hold. The mixture's logarithm is
+    taken in log space, so such an entry adds its tiny true amount and not the largest finite number."""
+    for seed in range(4):
+        s, t = logits(5, 400, 30 + seed, torch.float32, device, scale=40.0), logits(5, 400, 40 + seed, torch.float32, device, scale=40.0)
+        for alpha in (0.1, 0.5, 0.9):
+            got, grad = value_and_gradient(lambda x: kernels.dense_divergence(x, t, alpha), s, torch.ones(5, device=device))
+            want, want_grad = value_and_gradient(lambda x: reference(x, t, alpha), s.double(), torch.ones(5, device=device))
+            assert close(got, want, TOL[torch.float32]) and close(grad, want_grad, 2e-5), (seed, alpha, got, want)
+
+
+def test_the_gradient_made_in_the_forward_pass(device):
+    """When a gradient will be asked for, the kernel makes it together with the loss. A second backward pass, which
+    finds nothing kept, runs the kernel again, and both give the same gradient. Without gradients nothing is kept."""
+    s, t = logits(6, 300, 50, device=device), logits(6, 300, 51, device=device)
+    weights = torch.tensor([1.0, 0.0, -2.0, 0.5, 0.0, 3.0], device=device)
+    for alpha, cap in ((0.0, None), (1.0, None), (0.5, 0.01)):
+        x = s.clone().requires_grad_(True)
+        loss = (kernels.dense_divergence(x, t, alpha, cap) * weights).sum()
+        first, = torch.autograd.grad(loss, x, retain_graph=True)
+        second, = torch.autograd.grad(loss, x)
+        assert torch.equal(first, second) and bool((first[weights == 0] == 0).all()) and bool((first[weights != 0] != 0).any())
+    with torch.no_grad():
+        assert not kernels.dense_divergence(s.clone().requires_grad_(True), t, 0.5).requires_grad
+
+
+def test_a_cache_folder_others_can_write_to_is_not_used(tmp_path, monkeypatch):
+    """A compiled library is code that will run. One is never loaded from, or left in, a folder that somebody else
+    could have written to; a private folder of this process is used instead."""
+    if _c.compiler() is None or not hasattr(os, "getuid"):
+        pytest.skip("needs a C compiler and file permissions")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    monkeypatch.setenv("NANODISTILLATION_CACHE", str(shared))
+    built = _c.build(SOURCES / "nd_cpu.c")
+    assert shared not in built.parents and list(shared.iterdir()) == []
+    assert built.parent.stat().st_mode & 0o077 == 0 and built.parent.stat().st_uid == os.getuid()
+    ours = tmp_path / "ours"
+    monkeypatch.setenv("NANODISTILLATION_CACHE", str(ours))
+    assert _c.build(SOURCES / "nd_cpu.c").parent == ours
 
 
 def test_very_large_logits(device):

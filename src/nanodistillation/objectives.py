@@ -21,10 +21,25 @@ import math
 from dataclasses import dataclass
 
 import torch
-import torch.nn.functional as F
 
 from . import kernels
 from .signals import TeacherSignal
+
+
+def _weighted(log_weight: torch.Tensor, log_num: torch.Tensor, log_den: torch.Tensor) -> torch.Tensor:
+    """`exp(log_weight) * (log_num - log_den)` for each entry, as `torch.nan_to_num` leaves it: 0 where it is not a
+    number, which is where the weight is 0 and the ratio is not finite (0 log 0 = 0), and the largest finite number
+    where it is infinite. Such an entry is held constant: its gradient is 0, where autograd on the plain product
+    gives NaN for the whole row."""
+    weight, diff = log_weight.exp(), log_num - log_den
+    weight = torch.where(torch.isfinite(weight), weight, torch.zeros_like(weight))
+    term = weight * torch.where(torch.isfinite(diff), diff, torch.zeros_like(diff))
+    return torch.where((weight > 0) & (diff == math.inf), torch.full_like(term, torch.finfo(term.dtype).max), term)
+
+
+def _plain(log_weight: torch.Tensor, log_num: torch.Tensor, log_den: torch.Tensor) -> torch.Tensor:
+    """`exp(log_weight) * (log_num - log_den)`, for log-probabilities that are all finite."""
+    return log_weight.exp() * (log_num - log_den)
 
 
 def divergence(student_log_probs: torch.Tensor, teacher_log_probs: torch.Tensor, alpha: float, pointwise_clip: float | None = None) -> torch.Tensor:
@@ -32,18 +47,27 @@ def divergence(student_log_probs: torch.Tensor, teacher_log_probs: torch.Tensor,
 
     `pointwise_clip` caps each vocabulary entry's term before the sum, as on-policy self-distillation (OPSD) does to
     its forward KL: `sum_v min(q_v * (log q_v - log p_v), tau)`.
+
+    Where a distribution gives a token no probability (a log-probability of minus infinity), that token's part of the
+    sum is 0, and in the mixture the other distribution's part still counts. That needs the careful arithmetic of
+    `_weighted`, which is used only when some log-probability is not finite.
     """
+    careful = not (bool(torch.isfinite(student_log_probs).all()) and bool(torch.isfinite(teacher_log_probs).all()))
+    part = _weighted if careful else _plain
     if alpha == 0.0:
-        kl = F.kl_div(student_log_probs, teacher_log_probs, reduction="none", log_target=True)
+        kl = part(teacher_log_probs, teacher_log_probs, student_log_probs)
     elif alpha == 1.0:
-        kl = F.kl_div(teacher_log_probs, student_log_probs, reduction="none", log_target=True)
+        kl = part(student_log_probs, student_log_probs, teacher_log_probs)
     else:
         a = torch.tensor(alpha, dtype=student_log_probs.dtype, device=student_log_probs.device)
-        mixture = torch.logsumexp(torch.stack([student_log_probs + torch.log(1 - a), teacher_log_probs + torch.log(a)]), dim=0)
-        kl_teacher = F.kl_div(mixture, teacher_log_probs, reduction="none", log_target=True)
-        kl_student = F.kl_div(mixture, student_log_probs, reduction="none", log_target=True)
+        inside_s, inside_t = student_log_probs, teacher_log_probs
+        if careful:  # a token that both exclude gets a stand-in of 0 inside the mixture: its gradient is then 0, not NaN
+            both = (student_log_probs == -math.inf) & (teacher_log_probs == -math.inf)
+            inside_s, inside_t = inside_s.masked_fill(both, 0.0), inside_t.masked_fill(both, 0.0)
+        mixture = torch.logsumexp(torch.stack([inside_s + torch.log(1 - a), inside_t + torch.log(a)]), dim=0)
+        kl_teacher = part(teacher_log_probs, teacher_log_probs, mixture)
+        kl_student = part(student_log_probs, student_log_probs, mixture)
         kl = torch.lerp(kl_student, kl_teacher, alpha)
-    kl = torch.nan_to_num(kl, nan=0.0)
     if pointwise_clip is not None:
         kl = kl.clamp(max=pointwise_clip)
     return kl.sum(-1)
