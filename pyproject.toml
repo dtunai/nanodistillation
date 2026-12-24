@@ -1,15 +1,25 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
 name = "nanodistillation"
-version = "0.0.1"
-description = "A small training library for on-policy distillation and self-distillation of language models: one core, many methods, with TRL, vLLM and SGLang."
+dynamic = ["version"]
+description = "A training framework for on-policy distillation and self-distillation of language models: one step, many methods, with TRL, vLLM and SGLang."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+keywords = ["distillation", "on-policy distillation", "self-distillation", "language models", "trl", "vllm", "sglang"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = ["torch>=2.2", "transformers>=4.56"]
 
 [project.optional-dependencies]
@@ -18,9 +28,21 @@ dev = ["pytest", "trl>=1.0", "datasets", "accelerate"]
 
 [project.urls]
 Repository = "https://github.com/dtunai/nanodistillation"
+Issues = "https://github.com/dtunai/nanodistillation/issues"
+Changelog = "https://github.com/dtunai/nanodistillation/blob/main/CHANGELOG.md"
+
+# The version is the git tag: v0.1.0 builds 0.1.0, and a commit after it builds a development version of the next one.
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/nanodistillation/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/nanodistillation"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "examples", "README.md", "CHANGELOG.md", "RELEASING.md", "LICENSE", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

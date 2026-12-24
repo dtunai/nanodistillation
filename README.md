@@ -1,13 +1,33 @@
-# nanodistillation
+<p align="center">
+  <img src="https://raw.githubusercontent.com/dtunai/nanodistillation/main/assets/banner.svg" alt="nanodistillation: on-policy distillation and self-distillation for language models" width="100%">
+</p>
 
-A small training library for on-policy distillation and self-distillation of language models. One step, many methods,
+<p align="center">
+  <a href="https://github.com/dtunai/nanodistillation/actions/workflows/ci.yml"><img src="https://github.com/dtunai/nanodistillation/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/dtunai/nanodistillation/releases"><img src="https://img.shields.io/github/v/release/dtunai/nanodistillation?include_prereleases&label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-blue" alt="Licence: Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue" alt="Python 3.11, 3.12, 3.13">
+</p>
+
+A training framework for on-policy distillation and self-distillation of language models. One step, many methods,
 with Hugging Face TRL, vLLM and SGLang.
 
-Small on purpose: about 1,600 lines of source, and a method is a recipe of a few lines.
+The aim is a complete framework for this family: every published method as a recipe, every way of running a teacher,
+and the tooling around them. This is an early version; "What a full library would contain" says where it stands.
 
-**State, 24 December 2026:** version 0.0.1, an early version. 58 tests pass on a CPU with tiny random models.
+**State, 24 December 2026:** an early version, not yet released. 58 tests pass on a CPU with tiny random models.
 It has not been run against a real vLLM or SGLang server, and no model has been trained with it to any result. Read
 "What is checked and what is not" before relying on it.
+
+## Install
+
+```
+pip install "nanodistillation[trl] @ git+https://github.com/dtunai/nanodistillation"
+```
+
+That installs the current `main` with TRL beside it; leave out `[trl]` for the core alone (PyTorch and Transformers).
+A released version is installed from its tag, `...nanodistillation@v0.1.0`, or from the wheel attached to the
+[release](https://github.com/dtunai/nanodistillation/releases). Python 3.11 or newer.
 
 ## The idea
 
@@ -475,7 +495,7 @@ tests/            162 tests, 42 of them for an NVIDIA GPU; tests/kernels/ holds 
 examples/         try_on_cpu.py, bench_kernels.py
 ```
 
-## Setting up
+## Developing
 
 ```
 git clone https://github.com/dtunai/nanodistillation
@@ -486,7 +506,15 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/python examples/try_on_cpu.py
 ```
 
-Written against torch 2.16.0, transformers 5.27.1 and trl 1.20.0.
+Written against torch 2.16.0, transformers 5.27.1 and trl 1.20.0. Every push and pull request runs the tests on
+Python 3.11, 3.12 and 3.13 and builds the package.
+
+## Versions and releases
+
+The version is the git tag: `v0.1.0` builds `0.1.0`, and nothing in the source is edited to change it. Pushing a tag
+tests, builds and publishes that version as a GitHub release with the wheel and the source archive.
+[CHANGELOG.md](CHANGELOG.md) lists what changed; [RELEASING.md](RELEASING.md) has the steps and the one-time setup
+for PyPI.
 
 ## Licence
 

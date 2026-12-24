@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" role="img" aria-labelledby="t d">
+  <title id="t">nanodistillation</title>
+  <desc id="d">A large flask distils drops into a small one, beside the name nanodistillation: on-policy distillation and self-distillation for language models.</desc>
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFF8EC"/><stop offset="1" stop-color="#FFEED6"/></linearGradient>
+    <linearGradient id="liquid" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4CC9B8"/><stop offset="1" stop-color="#1E9C8E"/></linearGradient>
+  </defs>
+  <clipPath id="card"><rect width="1280" height="360" rx="30"/></clipPath>
+  <rect width="1280" height="360" rx="30" fill="url(#paper)"/>
+  <g clip-path="url(#card)">
+    <circle cx="1232" cy="352" r="104" fill="#2DB5A5" opacity="0.10"/>
+    <circle cx="1106" cy="388" r="78" fill="#F4794C" opacity="0.10"/>
+    <circle cx="36" cy="18" r="62" fill="#F4794C" opacity="0.07"/>
+  </g>
+
+  <g>
+    <ellipse cx="188" cy="301" rx="74" ry="7.5" fill="#12474A" opacity="0.09"/>
+    <ellipse cx="346" cy="299" rx="30" ry="4.6" fill="#12474A" opacity="0.09"/>
+    <path d="M188,86 C188,18 346,14 346,104" fill="none" stroke="#12474A" stroke-width="19" stroke-linecap="butt"/>
+    <path d="M188,86 C188,18 346,14 346,104" fill="none" stroke="#FFFFFF" stroke-width="9.5" stroke-linecap="butt"/>
+    <path d="M336.5,104 h19" stroke="#12474A" stroke-width="5" stroke-linecap="round"/>
+    <clipPath id="clip-big"><path d="M167,92 V136.8 A80,80 0 1 0 209,136.8 V92 Z"/></clipPath>
+    <path d="M167,92 V136.8 A80,80 0 1 0 209,136.8 V92 Z" fill="#FFFFFF" fill-opacity="0.82"/>
+    <g clip-path="url(#clip-big)"><path d="M104,236 q12.5,-7.8 25.0,0 t25.0,0 t25.0,0 t25.0,0 t25.0,0 t25.0,0 t25.0,0 t25.0,0 V300 H104 Z" fill="url(#liquid)"/></g>
+    <path d="M167,92 V136.8 A80,80 0 1 0 209,136.8 V92 Z" fill="none" stroke="#12474A" stroke-width="6.0" stroke-linejoin="round"/>
+    <rect x="158.2" y="85.2" width="59.6" height="13.6" rx="6.8" fill="#FFFFFF" stroke="#12474A" stroke-width="6.0"/>
+    <path d="M130.4,199.6 A62.4,62.4 0 0 1 159.2,161.2" fill="none" stroke="#FFFFFF" stroke-width="5.4" stroke-linecap="round" opacity="0.95"/>
+    <ellipse cx="161.6" cy="196.0" rx="6.0" ry="7.5" fill="#12474A"/>
+    <circle cx="159.8" cy="193.3" r="2.2" fill="#FFFFFF"/>
+    <circle cx="146.6" cy="208.6" r="8.1" fill="#F4794C" opacity="0.42"/>
+    <ellipse cx="214.4" cy="196.0" rx="6.0" ry="7.5" fill="#12474A"/>
+    <circle cx="212.6" cy="193.3" r="2.2" fill="#FFFFFF"/>
+    <circle cx="229.4" cy="208.6" r="8.1" fill="#F4794C" opacity="0.42"/>
+    <path d="M176.6,206.2 q11.4,10.8 22.8,0" fill="none" stroke="#12474A" stroke-width="3.3" stroke-linecap="round"/>
+    <circle cx="160" cy="262" r="5" fill="#FFFFFF" opacity="0.75"/>
+    <circle cx="212" cy="254" r="7" fill="#FFFFFF" opacity="0.6"/>
+    <circle cx="190" cy="276" r="3.6" fill="#FFFFFF" opacity="0.7"/>
+    <path d="M346.0,119.2 C349.4,124.1 352.2,127.8 352.2,130.6 A6.2,6.2 0 1 1 339.8,130.6 C339.8,127.8 342.6,124.1 346.0,119.2 Z" fill="#2DB5A5" opacity="1.0"/>
+    <path d="M346.0,146.7 C350.2,152.8 353.6,157.3 353.6,160.8 A7.6,7.6 0 1 1 338.4,160.8 C338.4,157.3 341.8,152.8 346.0,146.7 Z" fill="#2DB5A5" opacity="1.0"/>
+    <path d="M346.0,179.2 C349.4,184.1 352.2,187.8 352.2,190.6 A6.2,6.2 0 1 1 339.8,190.6 C339.8,187.8 342.6,184.1 346.0,179.2 Z" fill="#2DB5A5" opacity="1.0"/>
+    <clipPath id="clip-small"><path d="M335.5,216 V232.8 A31,31 0 1 0 356.5,232.8 V216 Z"/></clipPath>
+    <path d="M335.5,216 V232.8 A31,31 0 1 0 356.5,232.8 V216 Z" fill="#FFFFFF" fill-opacity="0.82"/>
+    <g clip-path="url(#clip-small)"><path d="M311,273 q4.8,-3.0 9.7,0 t9.7,0 t9.7,0 t9.7,0 t9.7,0 t9.7,0 t9.7,0 t9.7,0 V299 H311 Z" fill="url(#liquid)"/></g>
+    <path d="M335.5,216 V232.8 A31,31 0 1 0 356.5,232.8 V216 Z" fill="none" stroke="#12474A" stroke-width="3.6" stroke-linejoin="round"/>
+    <rect x="332.1" y="212.5" width="27.8" height="7.0" rx="3.5" fill="#FFFFFF" stroke="#12474A" stroke-width="3.6"/>
+    <path d="M323.7,256.4 A24.2,24.2 0 0 1 334.8,241.5" fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" opacity="0.95"/>
+    <ellipse cx="335.8" cy="253.0" rx="3.3" ry="4.1" fill="#12474A"/>
+    <circle cx="334.8" cy="251.1" r="1.2" fill="#FFFFFF"/>
+    <circle cx="327.5" cy="259.9" r="4.5" fill="#F4794C" opacity="0.42"/>
+    <ellipse cx="356.2" cy="253.0" rx="3.3" ry="4.1" fill="#12474A"/>
+    <circle cx="355.2" cy="251.1" r="1.2" fill="#FFFFFF"/>
+    <circle cx="364.5" cy="259.9" r="4.5" fill="#F4794C" opacity="0.42"/>
+    <path d="M339.7,258.6 q6.3,6.0 12.5,0" fill="none" stroke="#12474A" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M270,109 Q272.52,115.48 279,118 Q272.52,120.52 270,127 Q267.48,120.52 261,118 Q267.48,115.48 270,109 Z" fill="#F4794C"/>
+    <path d="M96,121.5 Q97.82,126.18 102.5,128 Q97.82,129.82 96,134.5 Q94.18,129.82 89.5,128 Q94.18,126.18 96,121.5 Z" fill="#2DB5A5"/>
+    <path d="M398,190.5 Q399.54,194.46 403.5,196 Q399.54,197.54 398,201.5 Q396.46,197.54 392.5,196 Q396.46,194.46 398,190.5 Z" fill="#F4794C"/>
+    <circle cx="118" cy="92" r="3.4" fill="#F4794C" opacity="0.8"/>
+    <circle cx="292" cy="160" r="3" fill="#2DB5A5" opacity="0.8"/>
+  </g>
+
+  <g fill="none" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M452.0,128.0 V176.0 M452.0,152.0 A24.0,24.0 0 0 1 500.0,152.0 V176.0" stroke="#F4794C"/>
+    <path d="M519.5,152.0 a24.0,24.0 0 1 0 48.0,0 a24.0,24.0 0 1 0 -48.0,0 M567.5,128.0 V176.0" stroke="#F4794C"/>
+    <path d="M592.5,128.0 V176.0 M592.5,152.0 A24.0,24.0 0 0 1 640.5,152.0 V176.0" stroke="#F4794C"/>
+    <path d="M660.0,152.0 a24.0,24.0 0 1 0 48.0,0 a24.0,24.0 0 1 0 -48.0,0" stroke="#F4794C"/>
+    <path d="M723.5,152.0 a24.0,24.0 0 1 0 48.0,0 a24.0,24.0 0 1 0 -48.0,0 M771.5,98.0 V176.0" stroke="#12474A"/>
+    <path d="M796.5,128.0 V176.0" stroke="#12474A"/>
+    <path d="M837.46,132.61 A12.0,12.0 0 1 0 828.0,152.0 A12.0,12.0 0 1 1 818.54,171.39" stroke="#12474A"/>
+    <path d="M865.5,109.0 V165.0 A11,11 0 0 0 876.5,176.0 H880.5 M855.5,128.0 H879.5" stroke="#12474A"/>
+    <path d="M900.0,128.0 V176.0" stroke="#12474A"/>
+    <path d="M925.0,98.0 V176.0" stroke="#12474A"/>
+    <path d="M950.0,98.0 V176.0" stroke="#12474A"/>
+    <path d="M969.5,152.0 a24.0,24.0 0 1 0 48.0,0 a24.0,24.0 0 1 0 -48.0,0 M1017.5,128.0 V176.0" stroke="#12474A"/>
+    <path d="M1047.0,109.0 V165.0 A11,11 0 0 0 1058.0,176.0 H1062.0 M1037.0,128.0 H1061.0" stroke="#12474A"/>
+    <path d="M1081.5,128.0 V176.0" stroke="#12474A"/>
+    <path d="M1101.0,152.0 a24.0,24.0 0 1 0 48.0,0 a24.0,24.0 0 1 0 -48.0,0" stroke="#12474A"/>
+    <path d="M1168.5,128.0 V176.0 M1168.5,152.0 A24.0,24.0 0 0 1 1216.5,152.0 V176.0" stroke="#12474A"/>
+  </g>
+  <g>
+    <path d="M796.5,101.3 C800.0,106.4 802.9,110.3 802.9,113.1 A6.4,6.4 0 1 1 790.1,113.1 C790.1,110.3 793.0,106.4 796.5,101.3 Z" fill="#2DB5A5" opacity="1.0"/>
+    <path d="M900.0,101.3 C903.5,106.4 906.4,110.3 906.4,113.1 A6.4,6.4 0 1 1 893.6,113.1 C893.6,110.3 896.5,106.4 900.0,101.3 Z" fill="#2DB5A5" opacity="1.0"/>
+    <path d="M1081.5,101.3 C1085.0,106.4 1087.9,110.3 1087.9,113.1 A6.4,6.4 0 1 1 1075.1,113.1 C1075.1,110.3 1078.0,106.4 1081.5,101.3 Z" fill="#2DB5A5" opacity="1.0"/>
+  </g>
+
+  <g font-family="ui-rounded, 'SF Pro Rounded', 'Nunito', 'Varela Round', -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+    <text x="447.2" y="226" font-size="23" font-weight="400" fill="#12474A" fill-opacity="0.86" textLength="774" lengthAdjust="spacingAndGlyphs">On-policy distillation and self-distillation for language models</text>
+    <rect x="447.2" y="250" width="62" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.9" stroke="#2DB5A5" stroke-opacity="0.55" stroke-width="1.5"/>
+    <text x="478.2" y="271.5" text-anchor="middle" font-size="15.5" font-weight="600" fill="#12474A" textLength="34" lengthAdjust="spacingAndGlyphs">TRL</text>
+    <rect x="519.2" y="250" width="74" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.9" stroke="#2DB5A5" stroke-opacity="0.55" stroke-width="1.5"/>
+    <text x="556.2" y="271.5" text-anchor="middle" font-size="15.5" font-weight="600" fill="#12474A" textLength="46" lengthAdjust="spacingAndGlyphs">vLLM</text>
+    <rect x="603.2" y="250" width="92" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.9" stroke="#2DB5A5" stroke-opacity="0.55" stroke-width="1.5"/>
+    <text x="649.2" y="271.5" text-anchor="middle" font-size="15.5" font-weight="600" fill="#12474A" textLength="64" lengthAdjust="spacingAndGlyphs">SGLang</text>
+  </g>
+</svg>

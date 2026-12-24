@@ -1,4 +1,4 @@
-"""nanodistillation: a small training library for on-policy distillation and self-distillation of language models.
+"""nanodistillation: a training framework for on-policy distillation and self-distillation of language models.
 
 One step, many methods: the student samples, a teacher scores the samples token by token, an objective compares the
 two. The teacher can be another model, one of several, or the student itself shown more than the student sees; it can
@@ -13,7 +13,10 @@ from .step import distill_step, encode_prompt
 from .teachers import Router, SelfTeacher
 from .views import PrivilegedContext, Reprompt, SameContext
 
-__version__ = "0.0.1"
+try:
+    from ._version import __version__  # written when the package is built or installed; the version is the git tag
+except ImportError:  # a source tree that was never built
+    __version__ = "0+unknown"
 __all__ = ["Method", "Objective", "PrivilegedContext", "Reprompt", "Router", "SameContext", "SelfTeacher", "TeacherSignal", "available", "distill_step", "encode_prompt", "get", "methods", "register", "__version__"]
 
 
