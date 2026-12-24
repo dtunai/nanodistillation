@@ -28,7 +28,9 @@ import torch
 HERE = Path(__file__).parent
 BLOCK = 256  # threads in a block; ND_BLOCK in nd_cuda.cu
 SUFFIX = {torch.float32: "f32", torch.float64: "f64"}
-NAMES = tuple(f"{kernel}_{suffix}" for kernel in ("nd_dense_divergence", "nd_selected_logprob") for suffix in SUFFIX.values())
+NAMES = tuple(
+    f"{kernel}_{suffix}" for kernel in ("nd_dense_divergence", "nd_selected_logprob") for suffix in SUFFIX.values()
+)
 
 _lock = threading.Lock()
 _kernels: dict[int, dict] = {}
@@ -63,7 +65,9 @@ def kernels(index: int):
                     with torch.cuda.device(index):  # PyTorch puts its own current device back afterwards
                         device = Device(index)
                         device.set_current()
-                        module = Program(source(), code_type="c++", options=ProgramOptions(std="c++17", arch=f"sm_{device.arch}")).compile("cubin", logs=log)
+                        module = Program(
+                            source(), code_type="c++", options=ProgramOptions(std="c++17", arch=f"sm_{device.arch}")
+                        ).compile("cubin", logs=log)
                         _kernels[index] = {name: module.get_kernel(name) for name in NAMES}
                 except Exception as error:  # cuda.core missing, no NVRTC, a compile error
                     _error = f"{type(error).__name__}: {error} {log.getvalue()[-800:]}".strip()
@@ -97,7 +101,21 @@ def dense(s, t, g, alpha: float, cap: float | None, inv_temp: float, want_grad: 
     n, v = s.shape
     loss = None if want_grad and not both else torch.empty((n,), dtype=s.dtype, device=s.device)
     grad = torch.empty((n, v), dtype=s.dtype, device=s.device) if want_grad or both else None
-    _launch(f"nd_dense_divergence_{SUFFIX[s.dtype]}", s, n, s.data_ptr(), t.data_ptr(), 0 if both else _address(g), _address(loss), _address(grad), ctypes.c_int64(v), ctypes.c_double(alpha), ctypes.c_double(cap or 0.0), ctypes.c_int32(cap is not None), ctypes.c_double(inv_temp))
+    _launch(
+        f"nd_dense_divergence_{SUFFIX[s.dtype]}",
+        s,
+        n,
+        s.data_ptr(),
+        t.data_ptr(),
+        0 if both else _address(g),
+        _address(loss),
+        _address(grad),
+        ctypes.c_int64(v),
+        ctypes.c_double(alpha),
+        ctypes.c_double(cap or 0.0),
+        ctypes.c_int32(cap is not None),
+        ctypes.c_double(inv_temp),
+    )
     return (loss, grad) if both else (grad if want_grad else loss)
 
 
@@ -106,5 +124,17 @@ def selected(s, ids, g, inv_temp: float, want_grad: bool):
     (n, v), k = s.shape, ids.shape[1]
     out = torch.empty((n, v) if want_grad else (n, k), dtype=s.dtype, device=s.device)
     logp, grad = (0, out.data_ptr()) if want_grad else (out.data_ptr(), 0)
-    _launch(f"nd_selected_logprob_{SUFFIX[s.dtype]}", s, n, s.data_ptr(), ids.data_ptr(), _address(g), logp, grad, ctypes.c_int64(v), ctypes.c_int64(k), ctypes.c_double(inv_temp))
+    _launch(
+        f"nd_selected_logprob_{SUFFIX[s.dtype]}",
+        s,
+        n,
+        s.data_ptr(),
+        ids.data_ptr(),
+        _address(g),
+        logp,
+        grad,
+        ctypes.c_int64(v),
+        ctypes.c_int64(k),
+        ctypes.c_double(inv_temp),
+    )
     return out

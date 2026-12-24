@@ -66,6 +66,11 @@ class Reprompt:
             feedback = None
         if solution is None and not feedback:
             return None
-        solution_text = self.solution_template.format(successful_previous_attempt=solution) if solution is not None else ""
+        solution_text = (
+            self.solution_template.format(successful_previous_attempt=solution) if solution is not None else ""
+        )
         feedback_text = self.feedback_template.format(feedback_raw=feedback) if feedback else ""
-        return _rewrite(row["prompt"], lambda text: self.template.format(prompt=text, solution=solution_text, feedback=feedback_text))
+        return _rewrite(
+            row["prompt"],
+            lambda text: self.template.format(prompt=text, solution=solution_text, feedback=feedback_text),
+        )

@@ -45,7 +45,24 @@ version-file = "src/nanodistillation/_version.py"
 packages = ["src/nanodistillation"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "examples", "docs", "README.md", "CHANGELOG.md", "RELEASING.md", "LICENSE", "pyproject.toml"]
+include = ["src", "tests", "examples", "docs", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "RELEASING.md", "LICENSE", "pyproject.toml"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+# E501: the formatter wraps code; a long string or comment stays as written. E731: small local lambdas are used as helpers.
+ignore = ["E501", "E731"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests call a lambda in the same loop pass that makes it, and zip lists they have just built to one length.
+"tests/**" = ["B023", "B905"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["nanodistillation", "conftest"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

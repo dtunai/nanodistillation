@@ -10,6 +10,6 @@ recipes.
 """
 
 from . import external, routed, self_distillation  # noqa: F401  (imported for their recipes)
-from .registry import _REGISTRY, Method, available, get, register
+from .registry import Method, available, get, register, unregister
 
-__all__ = ["Method", "available", "get", "register"]
+__all__ = ["Method", "available", "get", "register", "unregister"]

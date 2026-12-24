@@ -11,9 +11,9 @@ import nanodistillation as nd
 from conftest import EOS, PAD, VOCAB, make_tokenizer
 from nanodistillation import NanoDistillationTrainer, Router, distill_step
 from nanodistillation.backends import LocalModel, ServerError, SGLangServer, VLLMServer, check_tokenizer
-from nanodistillation.testing import FakeServer
-from nanodistillation.step import end_token_ids
 from nanodistillation.integrations.trl import rollout_func
+from nanodistillation.step import end_token_ids
+from nanodistillation.testing import FakeServer
 
 THINK = 40  # the token the toy chat template writes when thinking is switched on
 CHAT = [{"prompt": [{"role": "user", "content": "w7 w8"}]}, {"prompt": [{"role": "user", "content": "w5 w9 w11"}]}]
@@ -44,7 +44,16 @@ def switch_tokenizer():
 
 
 def arguments(tmp_path):
-    return TrainingArguments(output_dir=str(tmp_path), max_steps=1, per_device_train_batch_size=2, learning_rate=1e-3, save_strategy="no", report_to=[], use_cpu=True, disable_tqdm=True)
+    return TrainingArguments(
+        output_dir=str(tmp_path),
+        max_steps=1,
+        per_device_train_batch_size=2,
+        learning_rate=1e-3,
+        save_strategy="no",
+        report_to=[],
+        use_cpu=True,
+        disable_tqdm=True,
+    )
 
 
 # ---------------------------------------------------------------------------------------------- the thinking switch
@@ -59,12 +68,29 @@ def test_chat_template_arguments_reach_the_template(switch_tokenizer):
 
 @pytest.mark.parametrize(
     "student_args,teacher_args,student_thinks,teacher_thinks",
-    [(None, None, False, False), ({"thinking": True}, None, True, True), ({"thinking": True}, {}, True, False), (None, {"thinking": True}, False, True)],
+    [
+        (None, None, False, False),
+        ({"thinking": True}, None, True, True),
+        ({"thinking": True}, {}, True, False),
+        (None, {"thinking": True}, False, True),
+    ],
 )
-def test_student_and_teacher_can_be_shown_different_templates(student_args, teacher_args, student_thinks, teacher_thinks, student, teacher, switch_tokenizer):
+def test_student_and_teacher_can_be_shown_different_templates(
+    student_args, teacher_args, student_thinks, teacher_thinks, student, teacher, switch_tokenizer
+):
     torch.manual_seed(0)
     sampler, scorer = Recording(student, PAD, EOS), Recording(teacher, PAD, EOS)
-    loss, _ = distill_step(student, switch_tokenizer, CHAT, nd.get("opd"), teacher=scorer, sampler=sampler, max_completion_length=3, chat_template_kwargs=student_args, teacher_chat_template_kwargs=teacher_args)
+    loss, _ = distill_step(
+        student,
+        switch_tokenizer,
+        CHAT,
+        nd.get("opd"),
+        teacher=scorer,
+        sampler=sampler,
+        max_completion_length=3,
+        chat_template_kwargs=student_args,
+        teacher_chat_template_kwargs=teacher_args,
+    )
     assert torch.isfinite(loss)
     assert [p[0] == THINK for p in sampler.sampled] == [student_thinks] * 2
     assert [p[0] == THINK for p in scorer.scored] == [teacher_thinks] * 2
@@ -77,7 +103,15 @@ def test_a_self_teacher_can_think_while_the_student_does_not(student, switch_tok
     rows = [{**row, "privileged_context": "w20 w21"} for row in CHAT]
     teacher = nd.SelfTeacher(student, PAD, EOS, kind="base")
     teacher.scorer = Recording(teacher.model, PAD, EOS)
-    loss, metrics = distill_step(student, switch_tokenizer, rows, nd.get("opsd"), teacher=teacher, max_completion_length=3, teacher_chat_template_kwargs={"thinking": True})
+    loss, metrics = distill_step(
+        student,
+        switch_tokenizer,
+        rows,
+        nd.get("opsd"),
+        teacher=teacher,
+        max_completion_length=3,
+        teacher_chat_template_kwargs={"thinking": True},
+    )
     assert torch.isfinite(loss) and metrics["distilled_fraction"] == 1.0
     assert all(p[0] == THINK and 20 in p for p in teacher.scorer.scored)
 
@@ -85,10 +119,23 @@ def test_a_self_teacher_can_think_while_the_student_does_not(student, switch_tok
 def test_the_trainer_and_the_trl_bridge_pass_them_on(student, teacher, switch_tokenizer, tmp_path):
     torch.manual_seed(0)
     scorer = Recording(teacher, PAD, EOS)
-    trainer = NanoDistillationTrainer(student, arguments(tmp_path), CHAT, switch_tokenizer, "opd", teacher=scorer, max_completion_length=3, chat_template_kwargs={"thinking": True}, teacher_chat_template_kwargs={}, stop_token_ids=[EOS, 9])
+    trainer = NanoDistillationTrainer(
+        student,
+        arguments(tmp_path),
+        CHAT,
+        switch_tokenizer,
+        "opd",
+        teacher=scorer,
+        max_completion_length=3,
+        chat_template_kwargs={"thinking": True},
+        teacher_chat_template_kwargs={},
+        stop_token_ids=[EOS, 9],
+    )
     trainer.train()
     assert scorer.scored and all(p[0] != THINK for p in scorer.scored)
-    assert trainer.generation["chat_template_kwargs"] == {"thinking": True} and trainer.generation["stop_token_ids"] == [EOS, 9]
+    assert trainer.generation["chat_template_kwargs"] == {"thinking": True} and trainer.generation[
+        "stop_token_ids"
+    ] == [EOS, 9]
 
     class TRLTrainer:  # what `rollout_func` reads from a TRL trainer
         processing_class, model, chat_template_kwargs = switch_tokenizer, student, {"thinking": True}
@@ -115,14 +162,29 @@ def test_end_tokens_come_from_the_tokenizer_and_the_generation_config(student, t
 
 def test_sampling_stops_at_any_end_token(student, tokenizer, rows):
     torch.manual_seed(0)
-    free = LocalModel(student, PAD, EOS).sample([nd.encode_prompt(tokenizer, r["prompt"]) for r in rows] * 4, max_new_tokens=8, stop_token_ids=[EOS]).completion_ids
-    common = max(range(3, VOCAB), key=lambda token: sum(token in c[:-1] for c in free))  # a token that occurs inside completions
+    free = (
+        LocalModel(student, PAD, EOS)
+        .sample([nd.encode_prompt(tokenizer, r["prompt"]) for r in rows] * 4, max_new_tokens=8, stop_token_ids=[EOS])
+        .completion_ids
+    )
+    common = max(
+        range(3, VOCAB), key=lambda token: sum(token in c[:-1] for c in free)
+    )  # a token that occurs inside completions
     assert sum(common in c[:-1] for c in free) >= 2
 
     student.generation_config.eos_token_id = [EOS, common]
     sampler, scorer = Recording(student, PAD, EOS), Recording(student, PAD, EOS)
     torch.manual_seed(0)
-    loss, metrics = distill_step(student, tokenizer, rows, nd.get("opd"), teacher=scorer, sampler=sampler, max_completion_length=8, num_generations=4)
+    loss, metrics = distill_step(
+        student,
+        tokenizer,
+        rows,
+        nd.get("opd"),
+        teacher=scorer,
+        sampler=sampler,
+        max_completion_length=8,
+        num_generations=4,
+    )
     assert sampler.stops == [[EOS, common]] and torch.isfinite(loss)
     drawn = LocalModel(student, PAD, [EOS, common])
     torch.manual_seed(0)
@@ -132,7 +194,16 @@ def test_sampling_stops_at_any_end_token(student, tokenizer, rows):
     assert metrics["completion_length"] == sum(map(len, completions)) / len(completions)  # the step sampled the same
 
     sampler = Recording(student, PAD, EOS)
-    distill_step(student, tokenizer, rows, nd.get("opd"), teacher=scorer, sampler=sampler, max_completion_length=3, stop_token_ids=[11])
+    distill_step(
+        student,
+        tokenizer,
+        rows,
+        nd.get("opd"),
+        teacher=scorer,
+        sampler=sampler,
+        max_completion_length=3,
+        stop_token_ids=[11],
+    )
     assert sampler.stops == [[11]]  # named end tokens replace the default
 
 
@@ -164,7 +235,9 @@ def test_a_served_tokenizer_is_compared_with_the_students(client, teacher, token
         with pytest.raises(ValueError, match="disagree on '<eos>'|disagree on '<bos>'"):
             check_tokenizer(client(server.base_url), tokenizer)
     with FakeServer(teacher, PAD, EOS, tokenizer=other_tokenizer(swap_special=False)) as server:
-        check_tokenizer(client(server.base_url), tokenizer)  # the default texts do not reach these words: evidence, not proof
+        check_tokenizer(
+            client(server.base_url), tokenizer
+        )  # the default texts do not reach these words: evidence, not proof
         with pytest.raises(ValueError, match="disagree on 'w5 w9'"):
             check_tokenizer(client(server.base_url), tokenizer, texts=["w5 w9"])
     with FakeServer(teacher, PAD, EOS) as server:
@@ -175,16 +248,37 @@ def test_a_served_tokenizer_is_compared_with_the_students(client, teacher, token
 def test_the_trainer_refuses_a_served_teacher_with_another_tokenizer(student, teacher, tokenizer, rows, tmp_path):
     with FakeServer(teacher, PAD, EOS, tokenizer=other_tokenizer(swap_special=True)) as server:
         with pytest.raises(ValueError, match="one tokenizer"):
-            NanoDistillationTrainer(student, arguments(tmp_path), rows, tokenizer, "opd", teacher=SGLangServer(server.base_url))
+            NanoDistillationTrainer(
+                student, arguments(tmp_path), rows, tokenizer, "opd", teacher=SGLangServer(server.base_url)
+            )
         with pytest.raises(ValueError, match="one tokenizer"):
-            NanoDistillationTrainer(student, arguments(tmp_path), rows, tokenizer, "mopd", teacher={"math": LocalModel(teacher, PAD, EOS), "code": SGLangServer(server.base_url)})
-        NanoDistillationTrainer(student, arguments(tmp_path), rows, tokenizer, "opd", teacher=SGLangServer(server.base_url), check_teacher_tokenizer=False)
+            NanoDistillationTrainer(
+                student,
+                arguments(tmp_path),
+                rows,
+                tokenizer,
+                "mopd",
+                teacher={"math": LocalModel(teacher, PAD, EOS), "code": SGLangServer(server.base_url)},
+            )
+        NanoDistillationTrainer(
+            student,
+            arguments(tmp_path),
+            rows,
+            tokenizer,
+            "opd",
+            teacher=SGLangServer(server.base_url),
+            check_teacher_tokenizer=False,
+        )
     with FakeServer(teacher, PAD, EOS, tokenizer=tokenizer) as server, warnings.catch_warnings():
         warnings.simplefilter("error")
-        NanoDistillationTrainer(student, arguments(tmp_path), rows, tokenizer, "opd", teacher=SGLangServer(server.base_url))
+        NanoDistillationTrainer(
+            student, arguments(tmp_path), rows, tokenizer, "opd", teacher=SGLangServer(server.base_url)
+        )
     with FakeServer(teacher, PAD, EOS) as server:
         with pytest.warns(RuntimeWarning, match="could not be compared"):
-            NanoDistillationTrainer(student, arguments(tmp_path), rows, tokenizer, "opd", teacher=SGLangServer(server.base_url))
+            NanoDistillationTrainer(
+                student, arguments(tmp_path), rows, tokenizer, "opd", teacher=SGLangServer(server.base_url)
+            )
 
 
 # ---------------------------------------------------------------------------------------------- the default teacher
@@ -194,7 +288,12 @@ def test_a_router_has_a_default_teacher(student, teacher, tokenizer, rows):
     math, code, rest = (Recording(teacher, PAD, EOS) for _ in range(3))
     router = Router({"math": math, "code": code, "default": rest})
     assert router.default == "default"
-    assert router.route([{"teacher_id": "math"}, {"teacher_id": "law"}, {}, {"teacher_id": None}]) == ["math", "default", "default", "default"]
+    assert router.route([{"teacher_id": "math"}, {"teacher_id": "law"}, {}, {"teacher_id": None}]) == [
+        "math",
+        "default",
+        "default",
+        "default",
+    ]
     assert Router({"math": math, "code": code}, default="code").route([{"teacher_id": "law"}, {}]) == ["code", "code"]
     with pytest.raises(KeyError, match="none is the default"):
         Router({"math": math}).route([{}])
@@ -205,7 +304,9 @@ def test_a_router_has_a_default_teacher(student, teacher, tokenizer, rows):
 
     torch.manual_seed(0)
     mixed = [rows[0], {"prompt": "w7 w8"}, {"prompt": "w30 w31", "teacher_id": "law"}]
-    loss, metrics = distill_step(student, tokenizer, mixed, nd.get("mopd"), teacher={"math": math, "default": rest}, max_completion_length=4)
+    loss, metrics = distill_step(
+        student, tokenizer, mixed, nd.get("mopd"), teacher={"math": math, "default": rest}, max_completion_length=4
+    )
     assert torch.isfinite(loss) and metrics["teacher_missing"] == 0.0
     assert len(math.scored) == 1 and len(rest.scored) == 2 and not code.scored
 
@@ -216,7 +317,12 @@ def test_a_router_has_a_default_teacher(student, teacher, tokenizer, rows):
 def test_the_student_top_k_recipe_is_equation_5(student, teacher, tokenizer, rows):
     """`S = TopK(p, k)` on the student, both distributions renormalized on S, the loss `KL(p_S || q_S)`."""
     method = nd.get("opd_student_topk")
-    assert (method.objective.mode, method.objective.alpha, method.objective.top_k, method.objective.add_tail) == ("student_topk", 1.0, 16, False)
+    assert (method.objective.mode, method.objective.alpha, method.objective.top_k, method.objective.add_tail) == (
+        "student_topk",
+        1.0,
+        16,
+        False,
+    )
     torch.manual_seed(0)
     student_logits = torch.randn(2, 5, VOCAB, dtype=torch.float64, requires_grad=True)
     teacher_logits = torch.randn(2, 5, VOCAB, dtype=torch.float64)
@@ -230,7 +336,9 @@ def test_the_student_top_k_recipe_is_equation_5(student, teacher, tokenizer, row
     p_s, q_s = p.gather(-1, support), q.gather(-1, support)
     p_s, q_s = p_s / p_s.sum(-1, keepdim=True), q_s / q_s.sum(-1, keepdim=True)
     by_hand = ((p_s * (p_s.log() - q_s.log())).sum(-1) * mask).sum() / mask.sum()
-    tolerance = 1e-12 if loss.dtype == torch.float64 else 1e-6  # the PyTorch path works in float32, the C kernel in the type it is given
+    tolerance = (
+        1e-12 if loss.dtype == torch.float64 else 1e-6
+    )  # the PyTorch path works in float32, the C kernel in the type it is given
     assert abs(float(loss) - float(by_hand)) < tolerance and float(loss) > 0
     (grad,) = torch.autograd.grad(loss, student_logits)
     (expected,) = torch.autograd.grad(by_hand, student_logits)
@@ -242,9 +350,13 @@ def test_the_student_top_k_recipe_is_equation_5(student, teacher, tokenizer, row
     rollouts = LocalModel(student, PAD, EOS).sample(prompts, max_new_tokens=5)
     local, _ = distill_step(student, tokenizer, rows, method, teacher=LocalModel(teacher, PAD, EOS), rollouts=rollouts)
     with FakeServer(teacher, PAD, EOS) as server:
-        served, _ = distill_step(student, tokenizer, rows, method, teacher=SGLangServer(server.base_url), rollouts=rollouts)
+        served, _ = distill_step(
+            student, tokenizer, rows, method, teacher=SGLangServer(server.base_url), rollouts=rollouts
+        )
         sent = [p for path, p in server.requests if path == "/generate"]
-        assert all(len(row) == 16 for p in sent for row in p["token_ids_logprob_rows"])  # the teacher is asked for the student's top 16
+        assert all(
+            len(row) == 16 for p in sent for row in p["token_ids_logprob_rows"]
+        )  # the teacher is asked for the student's top 16
         with pytest.raises(NotImplementedError):
             distill_step(student, tokenizer, rows, method, teacher=VLLMServer(server.base_url), rollouts=rollouts)
     assert abs(float(local) - float(served)) < 1e-5

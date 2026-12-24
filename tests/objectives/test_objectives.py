@@ -8,7 +8,14 @@ import torch
 
 os.environ.setdefault("TRL_EXPERIMENTAL_SILENCE", "1")
 
-from nanodistillation.objectives import Objective, add_tail_bucket, divergence, iw_opd_weights, reduce, sampled_token_loss
+from nanodistillation.objectives import (
+    Objective,
+    add_tail_bucket,
+    divergence,
+    iw_opd_weights,
+    reduce,
+    sampled_token_loss,
+)
 from nanodistillation.signals import TeacherSignal
 
 torch.manual_seed(0)
@@ -52,7 +59,9 @@ def test_matches_trl_helpers():
         assert torch.allclose(ours, theirs, atol=1e-5), alpha
         for tail in (True, False):
             ours = Objective(mode="student_topk", alpha=alpha, top_k=5, add_tail=tail).per_token(s, ids, signal)
-            theirs = loss_utils.compute_topk_self_distillation_loss(s, t, distillation_topk=5, distillation_alpha=alpha, distillation_add_tail=tail)
+            theirs = loss_utils.compute_topk_self_distillation_loss(
+                s, t, distillation_topk=5, distillation_alpha=alpha, distillation_add_tail=tail
+            )
             assert torch.allclose(ours, theirs, atol=1e-5), (alpha, tail)
     ours = Objective(mode="sampled_token").per_token(s, ids, signal)
     theirs = loss_utils.compute_sampled_token_self_distillation_loss(s, t, ids, distillation_alpha=1.0)
@@ -92,7 +101,9 @@ def test_sparse_signal_lookup():
     sparse = TeacherSignal.from_logits(t, ids, mask, keep_logits=False, top_k=V)
     want = torch.randint(0, V, (B, T, 3))
     assert torch.allclose(dense.logprobs_at(want), sparse.logprobs_at(want), atol=1e-5)
-    lists = TeacherSignal.from_lists([[[1, 2], [3]], [[4]]], [[[-0.1, -2.0], [-0.5]], [[-1.0]]], [[-0.1, -0.5], [float("nan")]])
+    lists = TeacherSignal.from_lists(
+        [[[1, 2], [3]], [[4]]], [[[-0.1, -2.0], [-0.5]], [[-1.0]]], [[-0.1, -0.5], [float("nan")]]
+    )
     assert lists.mask.tolist() == [[True, True], [True, False]]
     assert lists.actual_logprobs[1, 0] == -math.inf and lists.token_ids[1, 0, 1] == -1
 

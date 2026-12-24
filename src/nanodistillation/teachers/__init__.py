@@ -8,4 +8,12 @@ from .router import Router, merge_signals
 from .self_teacher import SelfTeacher
 from .views import PrivilegedContext, Reprompt, SameContext, is_conversational
 
-__all__ = ["PrivilegedContext", "Reprompt", "Router", "SameContext", "SelfTeacher", "is_conversational", "merge_signals"]
+__all__ = [
+    "PrivilegedContext",
+    "Reprompt",
+    "Router",
+    "SameContext",
+    "SelfTeacher",
+    "is_conversational",
+    "merge_signals",
+]

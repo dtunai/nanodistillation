@@ -6,7 +6,7 @@ run in this process, behind vLLM or behind SGLang.
 """
 
 from . import methods
-from .methods import Method, available, get, register
+from .methods import Method, available, get, register, unregister
 from .objectives import Objective
 from .signals import TeacherSignal
 from .step import distill_step, encode_prompt
@@ -16,7 +16,24 @@ try:
     from ._version import __version__  # written when the package is built or installed; the version is the git tag
 except ImportError:  # a source tree that was never built
     __version__ = "0+unknown"
-__all__ = ["Method", "Objective", "PrivilegedContext", "Reprompt", "Router", "SameContext", "SelfTeacher", "TeacherSignal", "available", "distill_step", "encode_prompt", "get", "methods", "register", "__version__"]
+__all__ = [
+    "Method",
+    "Objective",
+    "PrivilegedContext",
+    "Reprompt",
+    "Router",
+    "SameContext",
+    "SelfTeacher",
+    "TeacherSignal",
+    "available",
+    "distill_step",
+    "encode_prompt",
+    "get",
+    "methods",
+    "register",
+    "unregister",
+    "__version__",
+]
 
 
 def __getattr__(name):

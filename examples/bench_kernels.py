@@ -38,18 +38,37 @@ def measure(mode: str, vocabulary: int, alpha: float) -> None:
     middle = time.perf_counter()
     loss.sum().backward()
     end = time.perf_counter()
-    print(json.dumps({"forward": middle - start, "backward": end - middle, "peak": peak_bytes() - before, "loss": float(loss.mean()), "gradient": float(student.grad.abs().sum())}))
+    print(
+        json.dumps(
+            {
+                "forward": middle - start,
+                "backward": end - middle,
+                "peak": peak_bytes() - before,
+                "loss": float(loss.mean()),
+                "gradient": float(student.grad.abs().sum()),
+            }
+        )
+    )
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
         measure(sys.argv[1], int(sys.argv[2]), float(sys.argv[3]))
     else:
-        print(f"{ROWS} rows, {THREADS} threads, float32; peak is the memory taken on top of the two tensors of logits, the gradient included")
+        print(
+            f"{ROWS} rows, {THREADS} threads, float32; peak is the memory taken on top of the two tensors of logits, the gradient included"
+        )
         print(f"{'vocabulary':>10} {'alpha':>5} {'path':>8} {'forward':>9} {'backward':>9} {'peak':>9}   mean loss")
         for vocabulary in VOCABULARIES:
             for alpha in ALPHAS:
                 for mode, label in (("c", "kernel"), ("off", "PyTorch")):
-                    out = subprocess.run([sys.executable, __file__, mode, str(vocabulary), str(alpha)], capture_output=True, text=True, check=True).stdout
+                    out = subprocess.run(
+                        [sys.executable, __file__, mode, str(vocabulary), str(alpha)],
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    ).stdout
                     r = json.loads(out.strip().splitlines()[-1])
-                    print(f"{vocabulary:>10} {alpha:>5} {label:>8} {r['forward']:>8.2f}s {r['backward']:>8.2f}s {r['peak'] / 2**20:>7.0f}MB   {r['loss']:.6f}")
+                    print(
+                        f"{vocabulary:>10} {alpha:>5} {label:>8} {r['forward']:>8.2f}s {r['backward']:>8.2f}s {r['peak'] / 2**20:>7.0f}MB   {r['loss']:.6f}"
+                    )

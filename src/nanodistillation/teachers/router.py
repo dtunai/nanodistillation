@@ -1,5 +1,4 @@
-"""Several teachers for one batch: each row goes to exactly one of them.
-"""
+"""Several teachers for one batch: each row goes to exactly one of them."""
 
 from __future__ import annotations
 
@@ -53,7 +52,9 @@ class Router:
             name = row.get(self.key)
             if name not in self.teachers:
                 if self.default is None:
-                    raise KeyError(f"row asks for teacher {name!r}; known teachers: {sorted(self.teachers)}, and none is the default")
+                    raise KeyError(
+                        f"row asks for teacher {name!r}; known teachers: {sorted(self.teachers)}, and none is the default"
+                    )
                 name = self.default
             names.append(name)
         return names
@@ -65,6 +66,8 @@ class Router:
         for name in dict.fromkeys(names):
             index = [i for i, n in enumerate(names) if n == name]
             extra = {} if candidate_ids is None else {"candidate_ids": [candidate_ids[i] for i in index]}
-            signal = self.teachers[name].score([prompt_ids[i] for i in index], [completion_ids[i] for i in index], **kwargs, **extra)
+            signal = self.teachers[name].score(
+                [prompt_ids[i] for i in index], [completion_ids[i] for i in index], **kwargs, **extra
+            )
             parts.append((index, signal))
         return merge_signals(parts, len(rows))

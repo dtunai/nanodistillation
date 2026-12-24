@@ -11,7 +11,9 @@ from ..signals import TeacherSignal
 from .protocols import Rollouts
 
 
-def pad_sequences(sequences: list[list[int]], pad_id: int, side: str = "right", device=None) -> tuple[torch.Tensor, torch.Tensor]:
+def pad_sequences(
+    sequences: list[list[int]], pad_id: int, side: str = "right", device=None
+) -> tuple[torch.Tensor, torch.Tensor]:
     """Returns `(ids, attention_mask)` for token id lists of unequal length."""
     width = max((len(s) for s in sequences), default=0)
     ids = torch.full((len(sequences), width), pad_id, dtype=torch.long)
@@ -23,12 +25,14 @@ def pad_sequences(sequences: list[list[int]], pad_id: int, side: str = "right", 
             ids[i, : len(seq)] = torch.tensor(seq)
             mask[i, : len(seq)] = 1
         else:
-            ids[i, width - len(seq):] = torch.tensor(seq)
-            mask[i, width - len(seq):] = 1
+            ids[i, width - len(seq) :] = torch.tensor(seq)
+            mask[i, width - len(seq) :] = 1
     return (ids.to(device), mask.to(device)) if device is not None else (ids, mask)
 
 
-def completion_logits(model, prompt_ids: list[list[int]], completion_ids: list[list[int]], pad_id: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def completion_logits(
+    model, prompt_ids: list[list[int]], completion_ids: list[list[int]], pad_id: int
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """One forward pass over prompt plus completion, returning what predicts each completion token.
 
     Returns `(logits [B, T, V], completion ids [B, T], mask [B, T])`, right-padded to the longest completion. The
@@ -38,13 +42,15 @@ def completion_logits(model, prompt_ids: list[list[int]], completion_ids: list[l
         if not p:
             raise ValueError("a prompt needs at least one token, so that the first completion token has a context")
     device = next(model.parameters()).device
-    ids, attention = pad_sequences([p + c for p, c in zip(prompt_ids, completion_ids)], pad_id, "right", device)
+    ids, attention = pad_sequences(
+        [p + c for p, c in zip(prompt_ids, completion_ids, strict=True)], pad_id, "right", device
+    )
     logits = model(input_ids=ids, attention_mask=attention).logits
     B, T = len(prompt_ids), max((len(c) for c in completion_ids), default=0)
     index = torch.zeros((B, T), dtype=torch.long, device=device)
     mask = torch.zeros((B, T), dtype=torch.bool, device=device)
     targets = torch.zeros((B, T), dtype=torch.long, device=device)
-    for b, (p, c) in enumerate(zip(prompt_ids, completion_ids)):
+    for b, (p, c) in enumerate(zip(prompt_ids, completion_ids, strict=True)):
         n = len(c)
         if n:
             index[b, :n] = torch.arange(len(p) - 1, len(p) - 1 + n, device=device)
@@ -70,16 +76,22 @@ class LocalModel:
 
     capabilities = frozenset({"sample", "score", "top_k", "candidates", "dense", "rollout_logprobs"})
 
-    def __init__(self, model, pad_token_id: int, eos_token_id: int | list[int] | None = None, sample_logprobs: str = "raw"):
+    def __init__(
+        self, model, pad_token_id: int, eos_token_id: int | list[int] | None = None, sample_logprobs: str = "raw"
+    ):
         if sample_logprobs not in {"raw", "processed"}:
             raise ValueError(f"sample_logprobs is 'raw' or 'processed', got {sample_logprobs!r}")
         self.model = model
         self.pad_token_id = pad_token_id
-        self.eos_token_ids = [] if eos_token_id is None else ([eos_token_id] if isinstance(eos_token_id, int) else list(eos_token_id))
+        self.eos_token_ids = (
+            [] if eos_token_id is None else ([eos_token_id] if isinstance(eos_token_id, int) else list(eos_token_id))
+        )
         self.sample_logprobs = sample_logprobs
 
     @torch.no_grad()
-    def sample(self, prompt_ids, *, max_new_tokens=128, temperature=1.0, top_p=1.0, top_k=0, stop_token_ids=None) -> Rollouts:
+    def sample(
+        self, prompt_ids, *, max_new_tokens=128, temperature=1.0, top_p=1.0, top_k=0, stop_token_ids=None
+    ) -> Rollouts:
         """Ancestral sampling with `model.generate`.
 
         The log-probabilities returned are, by default ("raw"), the model's own for each sampled token, before
@@ -108,7 +120,7 @@ class LocalModel:
                 output_logits=True,
             )
         per_step = out.logits if self.sample_logprobs == "raw" else out.scores
-        generated = out.sequences[:, ids.shape[1]:]
+        generated = out.sequences[:, ids.shape[1] :]
         completions, logprobs = [], []
         for b in range(generated.shape[0]):
             tokens, lps = [], []
@@ -123,7 +135,9 @@ class LocalModel:
         return Rollouts(prompt_ids=[list(p) for p in prompt_ids], completion_ids=completions, logprobs=logprobs)
 
     @torch.no_grad()
-    def score(self, prompt_ids, completion_ids, *, top_k=0, candidate_ids=None, dense=False, temperature=1.0) -> TeacherSignal:
+    def score(
+        self, prompt_ids, completion_ids, *, top_k=0, candidate_ids=None, dense=False, temperature=1.0
+    ) -> TeacherSignal:
         with eval_mode(self.model):
             logits, targets, mask = completion_logits(self.model, prompt_ids, completion_ids, self.pad_token_id)
         if temperature != 1.0:

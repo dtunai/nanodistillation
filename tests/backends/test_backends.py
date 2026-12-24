@@ -71,7 +71,9 @@ def test_sglang_scores_tokens_the_caller_names(student, teacher, prompts, served
     mask = local.mask.cpu()
     assert torch.equal(remote.token_ids[mask], local.token_ids.cpu()[mask])
     assert torch.allclose(remote.logprobs[mask], local.logprobs.cpu()[mask], atol=1e-4)
-    sent = [p for path, p in served.requests if path == "/generate" and p["input_ids"] == prompts[0] + completions[0]][0]
+    sent = [p for path, p in served.requests if path == "/generate" and p["input_ids"] == prompts[0] + completions[0]][
+        0
+    ]
     assert sent["sampling_params"]["max_new_tokens"] == 0 and sent["logprob_start_len"] == len(prompts[0]) - 1
     assert len(sent["token_ids_logprob_rows"]) == len(completions[0])
 
@@ -93,7 +95,9 @@ def test_served_sampling_reports_its_own_logprobs(flavour, teacher, prompts, ser
     torch.manual_seed(5)
     client = VLLMServer(served.base_url) if flavour == "vllm" else SGLangServer(served.base_url)
     rollouts = client.sample(prompts, max_new_tokens=4)
-    assert rollouts.logprobs is not None and [len(c) for c in rollouts.completion_ids] == [len(l) for l in rollouts.logprobs]
+    assert rollouts.logprobs is not None and [len(c) for c in rollouts.completion_ids] == [
+        len(lps) for lps in rollouts.logprobs
+    ]
     scored = LocalModel(teacher, PAD, EOS).score(prompts, rollouts.completion_ids)
     for b, lps in enumerate(rollouts.logprobs):
         assert torch.allclose(scored.actual_logprobs[b, : len(lps)].cpu(), torch.tensor(lps), atol=1e-4)

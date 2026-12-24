@@ -1,5 +1,4 @@
-"""The divergence between two categorical distributions, over a whole vocabulary or over a few of its tokens.
-"""
+"""The divergence between two categorical distributions, over a whole vocabulary or over a few of its tokens."""
 
 from __future__ import annotations
 
@@ -24,7 +23,9 @@ def _plain(log_weight: torch.Tensor, log_num: torch.Tensor, log_den: torch.Tenso
     return log_weight.exp() * (log_num - log_den)
 
 
-def divergence(student_log_probs: torch.Tensor, teacher_log_probs: torch.Tensor, alpha: float, pointwise_clip: float | None = None) -> torch.Tensor:
+def divergence(
+    student_log_probs: torch.Tensor, teacher_log_probs: torch.Tensor, alpha: float, pointwise_clip: float | None = None
+) -> torch.Tensor:
     """Divergence between two categorical distributions given as log-probabilities over the last axis.
 
     `pointwise_clip` caps each vocabulary entry's term before the sum, as on-policy self-distillation (OPSD) does to
@@ -43,7 +44,9 @@ def divergence(student_log_probs: torch.Tensor, teacher_log_probs: torch.Tensor,
     else:
         a = torch.tensor(alpha, dtype=student_log_probs.dtype, device=student_log_probs.device)
         inside_s, inside_t = student_log_probs, teacher_log_probs
-        if careful:  # a token that both exclude gets a stand-in of 0 inside the mixture: its gradient is then 0, not NaN
+        if (
+            careful
+        ):  # a token that both exclude gets a stand-in of 0 inside the mixture: its gradient is then 0, not NaN
             both = (student_log_probs == -math.inf) & (teacher_log_probs == -math.inf)
             inside_s, inside_t = inside_s.masked_fill(both, 0.0), inside_t.masked_fill(both, 0.0)
         mixture = torch.logsumexp(torch.stack([inside_s + torch.log(1 - a), inside_t + torch.log(a)]), dim=0)
@@ -62,7 +65,13 @@ def add_tail_bucket(log_probs: torch.Tensor) -> torch.Tensor:
     return torch.cat([log_probs, torch.log(-torch.expm1(log_sum))], dim=-1)
 
 
-def _on_support(student_lp: torch.Tensor, teacher_lp: torch.Tensor, add_tail: bool, alpha: float, pointwise_clip: float | None = None) -> torch.Tensor:
+def _on_support(
+    student_lp: torch.Tensor,
+    teacher_lp: torch.Tensor,
+    add_tail: bool,
+    alpha: float,
+    pointwise_clip: float | None = None,
+) -> torch.Tensor:
     floor = math.log(1e-30)
     student_lp = student_lp.clamp_min(floor)
     teacher_lp = teacher_lp.clamp_min(floor)

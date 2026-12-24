@@ -8,8 +8,8 @@ from __future__ import annotations
 import torch
 
 from . import kernels
-from .backends.protocols import Rollouts
 from .backends.local import LocalModel, completion_logits
+from .backends.protocols import Rollouts
 from .methods import Method
 from .teachers import Router
 from .teachers.views import is_conversational
@@ -19,7 +19,9 @@ def encode_prompt(tokenizer, prompt, max_length: int | None = None, **template_a
     """Token ids for a text prompt or a list of chat messages, ready for the model to continue. `template_args` go
     to the chat template: a thinking switch such as `reasoning_effort` or `enable_thinking`, for example."""
     if is_conversational(prompt):
-        ids = tokenizer.apply_chat_template(prompt, add_generation_prompt=True, tokenize=True, return_dict=False, **template_args)
+        ids = tokenizer.apply_chat_template(
+            prompt, add_generation_prompt=True, tokenize=True, return_dict=False, **template_args
+        )
     else:
         ids = tokenizer(prompt, add_special_tokens=True)["input_ids"]
     ids = list(ids)
@@ -41,7 +43,9 @@ def end_token_ids(tokenizer, model=None) -> list[int]:
     return list(dict.fromkeys(int(token) for token in found if token is not None))
 
 
-def pick_solutions(texts: list[str], rewards: list[float], group_size: int, threshold: float, reprompt_on_own_success: bool) -> list[str | None]:
+def pick_solutions(
+    texts: list[str], rewards: list[float], group_size: int, threshold: float, reprompt_on_own_success: bool
+) -> list[str | None]:
     """For each sample, a successful attempt at the same prompt to show the teacher, or None.
 
     Samples come in groups of `group_size` per prompt. Each sample is shown the first success of its group. Unless
@@ -103,7 +107,14 @@ def distill_step(
 
     if rollouts is None:
         sampler = sampler or LocalModel(student, pad_id, stops)
-        rollouts = sampler.sample(prompt_ids, max_new_tokens=max_completion_length, temperature=temperature, top_p=top_p, top_k=top_k, stop_token_ids=stops or None)
+        rollouts = sampler.sample(
+            prompt_ids,
+            max_new_tokens=max_completion_length,
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            stop_token_ids=stops or None,
+        )
     completions = rollouts.completion_ids
 
     solutions: list[str | None] = [None] * len(rows)
@@ -113,11 +124,16 @@ def distill_step(
             raise ValueError(f"method {method.name!r} needs a reward_fn")
         texts = tokenizer.batch_decode(completions, skip_special_tokens=True)
         rewards = [float(r) for r in reward_fn(rows, texts)]
-        solutions = pick_solutions(texts, rewards, num_generations, method.success_threshold, method.reprompt_on_own_success)
+        solutions = pick_solutions(
+            texts, rewards, num_generations, method.success_threshold, method.reprompt_on_own_success
+        )
 
     teacher_prompts = [method.view.teacher_prompt(row, solution=solutions[i]) for i, row in enumerate(rows)]
     keep = [i for i, prompt in enumerate(teacher_prompts) if prompt is not None and len(completions[i]) > 0]
-    metrics = {"completion_length": sum(len(c) for c in completions) / max(len(completions), 1), "distilled_fraction": len(keep) / max(len(rows), 1)}
+    metrics = {
+        "completion_length": sum(len(c) for c in completions) / max(len(completions), 1),
+        "distilled_fraction": len(keep) / max(len(rows), 1),
+    }
     if rewards is not None:
         metrics["reward"] = sum(rewards) / len(rewards)
     if not keep:
@@ -143,7 +159,9 @@ def distill_step(
     request: dict = {} if tau == 1.0 or needs.get("dense") else {"temperature": tau}
     if needs.get("dense"):
         if "dense" not in capabilities:
-            raise NotImplementedError(f"objective mode {method.objective.mode!r} needs full teacher logits, which this teacher does not return; use teacher_topk or sampled_token")
+            raise NotImplementedError(
+                f"objective mode {method.objective.mode!r} needs full teacher logits, which this teacher does not return; use teacher_topk or sampled_token"
+            )
         request["dense"] = True
     elif needs.get("candidates") == "student_topk":
         if "dense" in capabilities:
@@ -151,9 +169,13 @@ def distill_step(
         elif "candidates" in capabilities:
             k = min(method.objective.top_k, student_logits.shape[-1])
             top = torch.topk(student_logits.detach(), k, dim=-1).indices.cpu()
-            request["candidate_ids"] = [[top[b, t].tolist() for t in range(len(kept_completions[b]))] for b in range(len(keep))]
+            request["candidate_ids"] = [
+                [top[b, t].tolist() for t in range(len(kept_completions[b]))] for b in range(len(keep))
+            ]
         else:
-            raise NotImplementedError("this teacher returns only its own top tokens, so it cannot be projected onto the student's; use teacher_topk or sampled_token, or an SGLang or local teacher")
+            raise NotImplementedError(
+                "this teacher returns only its own top tokens, so it cannot be projected onto the student's; use teacher_topk or sampled_token, or an SGLang or local teacher"
+            )
     elif needs.get("top_k"):
         request["top_k"] = needs["top_k"]
 
@@ -183,7 +205,9 @@ def distill_step(
         metrics.update(
             loss=float(loss.detach()),
             student_logprob=float((student_logp * known).sum() / count),
-            teacher_logprob=float((torch.where(known, signal.actual_logprobs, torch.zeros_like(student_logp))).sum() / count),
+            teacher_logprob=float(
+                (torch.where(known, signal.actual_logprobs, torch.zeros_like(student_logp))).sum() / count
+            ),
             teacher_missing=float((mask & ~known).sum() / mask.sum().clamp_min(1)),
         )
     return loss, metrics

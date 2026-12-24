@@ -7,7 +7,9 @@ from __future__ import annotations
 import torch
 
 
-def iw_opd_weights(advantages: torch.Tensor, mask: torch.Tensor, gamma: float = 0.5, epsilon: float = 1e-8) -> torch.Tensor:
+def iw_opd_weights(
+    advantages: torch.Tensor, mask: torch.Tensor, gamma: float = 0.5, epsilon: float = 1e-8
+) -> torch.Tensor:
     """Position weights of importance-weighted on-policy distillation (arXiv 2606.22600, as implemented in TRL):
     `1 + gamma * (1 - prefix / total)`, where `prefix` is the absolute teacher-student gap accumulated before a token.
     Early tokens weigh up to `1 + gamma`, tokens after a large drift weigh towards 1."""
@@ -17,7 +19,9 @@ def iw_opd_weights(advantages: torch.Tensor, mask: torch.Tensor, gamma: float = 
     return (1.0 + gamma * (1.0 - prefix / total)).detach()
 
 
-def importance_clip(per_token_loss: torch.Tensor, student_logp: torch.Tensor, old_logp: torch.Tensor, clip: float) -> torch.Tensor:
+def importance_clip(
+    per_token_loss: torch.Tensor, student_logp: torch.Tensor, old_logp: torch.Tensor, clip: float
+) -> torch.Tensor:
     """Scale a per-token loss by the clipped ratio between the current policy and the one that sampled the token."""
     ratio = torch.exp((student_logp - old_logp).detach().clamp(-20.0, 20.0)).clamp(max=clip)
     return per_token_loss * ratio

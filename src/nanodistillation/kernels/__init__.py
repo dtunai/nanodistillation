@@ -46,7 +46,9 @@ def _probe(kind: str, index: int = 0) -> tuple[bool, str]:
         return (True, "compiled with the system compiler") if _c.library() is not None else (False, _c.error())
     if not torch.cuda.is_available():
         return False, "PyTorch sees no CUDA device"
-    return (True, "compiled with NVRTC through cuda.core") if _cuda.kernels(index) is not None else (False, _cuda.error())
+    return (
+        (True, "compiled with NVRTC through cuda.core") if _cuda.kernels(index) is not None else (False, _cuda.error())
+    )
 
 
 def _backend(*tensors):
@@ -62,7 +64,11 @@ def _backend(*tensors):
         raise RuntimeError(f"NANODISTILLATION_KERNELS={mode} but the {kind} kernels cannot be used: {why}")
     if kind not in _warned:
         _warned.add(kind)
-        warnings.warn(f"nanodistillation: the {kind} kernels cannot be used ({why}); using PyTorch instead", RuntimeWarning, stacklevel=3)
+        warnings.warn(
+            f"nanodistillation: the {kind} kernels cannot be used ({why}); using PyTorch instead",
+            RuntimeWarning,
+            stacklevel=3,
+        )
     return None
 
 
@@ -78,7 +84,9 @@ def status() -> dict:
     return {"mode": mode, **report, "threads": torch.get_num_threads(), "cache": str(_c.cache_dir())}
 
 
-def reference_dense_divergence(student_logits, teacher_logits, alpha: float, pointwise_clip: float | None = None, temperature: float = 1.0) -> torch.Tensor:
+def reference_dense_divergence(
+    student_logits, teacher_logits, alpha: float, pointwise_clip: float | None = None, temperature: float = 1.0
+) -> torch.Tensor:
     from ..objectives import divergence  # here, because objectives imports this package
 
     student, teacher = student_logits.float(), teacher_logits.float()
@@ -124,7 +132,15 @@ class _DenseDivergence(torch.autograd.Function):
             ready.mul_(upstream.unsqueeze(-1))
             ready[upstream == 0] = 0  # exactly zero for a row whose loss was multiplied by zero, whatever its logits
             return ready, None, None, None, None, None, None
-        return backend.dense(student, teacher, upstream.contiguous(), alpha, cap, inv_temp, True), None, None, None, None, None, None
+        return (
+            backend.dense(student, teacher, upstream.contiguous(), alpha, cap, inv_temp, True),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
 
 
 class _SelectedLogprob(torch.autograd.Function):
@@ -141,14 +157,24 @@ class _SelectedLogprob(torch.autograd.Function):
         return backend.selected(logits, ids, upstream.contiguous(), inv_temp, True), None, None, None
 
 
-def dense_divergence(student_logits: torch.Tensor, teacher_logits: torch.Tensor, alpha: float, pointwise_clip: float | None = None, temperature: float = 1.0) -> torch.Tensor:
+def dense_divergence(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    alpha: float,
+    pointwise_clip: float | None = None,
+    temperature: float = 1.0,
+) -> torch.Tensor:
     """Divergence between `softmax(student / T)` and `softmax(teacher / T)` over the last axis: forward KL at alpha 0,
     reverse KL at alpha 1, the generalized Jensen-Shannon mixture in between, with an optional cap on each
     vocabulary entry's term. Gradients flow to the student's logits only; a teacher that needs gradients, and second
     derivatives, go through PyTorch (`reference_dense_divergence`)."""
     if student_logits.shape != teacher_logits.shape or student_logits.shape[-1] == 0:
-        raise ValueError(f"student and teacher logits need the same shape and a vocabulary, got {tuple(student_logits.shape)} and {tuple(teacher_logits.shape)}")
-    backend = None if teacher_logits.requires_grad and torch.is_grad_enabled() else _backend(student_logits, teacher_logits)
+        raise ValueError(
+            f"student and teacher logits need the same shape and a vocabulary, got {tuple(student_logits.shape)} and {tuple(teacher_logits.shape)}"
+        )
+    backend = (
+        None if teacher_logits.requires_grad and torch.is_grad_enabled() else _backend(student_logits, teacher_logits)
+    )
     if backend is None:
         return reference_dense_divergence(student_logits, teacher_logits, alpha, pointwise_clip, temperature)
     student = _rows(student_logits)
@@ -163,7 +189,9 @@ def selected_logprob(logits: torch.Tensor, token_ids: torch.Tensor, temperature:
     """`log_softmax(logits / T)` at `token_ids`: logits `[..., V]`, ids `[..., K]`, result `[..., K]`. Every id must be
     in the vocabulary (clamp padding first), as for `gather`."""
     if logits.shape[:-1] != token_ids.shape[:-1] or logits.shape[-1] == 0:
-        raise ValueError(f"logits [..., V] and token ids [..., K] need the same leading shape, got {tuple(logits.shape)} and {tuple(token_ids.shape)}")
+        raise ValueError(
+            f"logits [..., V] and token ids [..., K] need the same leading shape, got {tuple(logits.shape)} and {tuple(token_ids.shape)}"
+        )
     backend = _backend(logits, token_ids)
     if backend is None:
         return reference_selected_logprob(logits, token_ids, temperature)

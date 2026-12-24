@@ -1,5 +1,4 @@
-"""`Objective`: one choice of loss, divergence, support and corrections, named the way TRL names its parts.
-"""
+"""`Objective`: one choice of loss, divergence, support and corrections, named the way TRL names its parts."""
 
 from __future__ import annotations
 
@@ -65,24 +64,44 @@ class Objective:
             "full_logits": {"actual": True, "dense": True},
         }[self.mode]
 
-    def per_token(self, student_logits: torch.Tensor, completion_ids: torch.Tensor, signal: TeacherSignal, rollout_logprobs: torch.Tensor | None = None) -> torch.Tensor:
+    def per_token(
+        self,
+        student_logits: torch.Tensor,
+        completion_ids: torch.Tensor,
+        signal: TeacherSignal,
+        rollout_logprobs: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         tau = self.temperature  # the kernels divide the logits by it, so no tempered copy of the logits is made here
         if self.mode == "sampled_token":
             weights = None
             if self.position_weighting == "iw_opd":
-                behaviour = realized_logprob(student_logits.detach(), completion_ids, tau) if rollout_logprobs is None else rollout_logprobs
+                behaviour = (
+                    realized_logprob(student_logits.detach(), completion_ids, tau)
+                    if rollout_logprobs is None
+                    else rollout_logprobs
+                )
                 gap = torch.where(signal.mask, signal.actual_logprobs - behaviour, torch.zeros_like(behaviour)).detach()
                 weights = iw_opd_weights(gap, signal.mask, self.gamma, self.epsilon)
-            loss = sampled_token_loss(student_logits, completion_ids, signal, rollout_logprobs, weights, self.advantage_clip, tau)
+            loss = sampled_token_loss(
+                student_logits, completion_ids, signal, rollout_logprobs, weights, self.advantage_clip, tau
+            )
         elif self.mode == "student_topk":
-            loss = student_topk_loss(student_logits, signal, self.top_k, self.alpha, self.add_tail, self.pointwise_clip, tau)
+            loss = student_topk_loss(
+                student_logits, signal, self.top_k, self.alpha, self.add_tail, self.pointwise_clip, tau
+            )
         elif self.mode == "teacher_topk":
-            loss = teacher_topk_loss(student_logits, signal, self.alpha, self.add_tail, self.top_k, self.pointwise_clip, tau)
+            loss = teacher_topk_loss(
+                student_logits, signal, self.alpha, self.add_tail, self.top_k, self.pointwise_clip, tau
+            )
         else:
             loss = full_logits_loss(student_logits, signal, self.alpha, self.pointwise_clip, tau)
         if self.is_clip is not None and rollout_logprobs is not None:
-            loss = importance_clip(loss, realized_logprob(student_logits.detach(), completion_ids, tau), rollout_logprobs, self.is_clip)
+            loss = importance_clip(
+                loss, realized_logprob(student_logits.detach(), completion_ids, tau), rollout_logprobs, self.is_clip
+            )
         return loss
 
     def __call__(self, student_logits, completion_ids, signal, rollout_logprobs=None) -> torch.Tensor:
-        return reduce(self.per_token(student_logits, completion_ids, signal, rollout_logprobs), signal.mask, self.skip_first)
+        return reduce(
+            self.per_token(student_logits, completion_ids, signal, rollout_logprobs), signal.mask, self.skip_first
+        )

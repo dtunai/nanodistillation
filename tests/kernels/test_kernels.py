@@ -61,7 +61,9 @@ def logits(n, v, seed, dtype=torch.float32, device="cpu", scale=3.0):
 
 def reference(s, t, alpha, cap=None, temperature=1.0):
     """The PyTorch code, in float64."""
-    return divergence(torch.log_softmax(s.double() / temperature, -1), torch.log_softmax(t.double() / temperature, -1), alpha, cap)
+    return divergence(
+        torch.log_softmax(s.double() / temperature, -1), torch.log_softmax(t.double() / temperature, -1), alpha, cap
+    )
 
 
 def terms(s, t, alpha, temperature=1.0):
@@ -79,7 +81,7 @@ def clear_cap(s, t, alpha, temperature=1.0):
     """A cap that cuts off about a tenth of the terms and lies in the widest gap between them, so that float32 and
     float64 cap the same entries. With too few distinct terms, a cap above all of them."""
     values = terms(s, t, alpha, temperature).flatten().sort().values
-    top = values[max(0, min(len(values) - 2, int(0.9 * (len(values) - 1)))):]
+    top = values[max(0, min(len(values) - 2, int(0.9 * (len(values) - 1)))) :]
     gaps = top[1:] - top[:-1]
     if len(gaps) == 0 or float(gaps.max()) < 1e-6:
         return float(values[-1]) + 1.0
@@ -113,11 +115,21 @@ def test_dense_divergence_equals_the_reference(v, dtype, device):
     for alpha in ALPHAS:
         for temperature in (1.0, 0.7):
             for cap in (None, clear_cap(s, t, alpha, temperature)):
-                got, got_grad = value_and_gradient(lambda x: kernels.dense_divergence(x, t, alpha, cap, temperature), s, weights)
-                want, want_grad = value_and_gradient(lambda x: reference(x, t, alpha, cap, temperature), s.double(), weights)
+                got, got_grad = value_and_gradient(
+                    lambda x: kernels.dense_divergence(x, t, alpha, cap, temperature), s, weights
+                )
+                want, want_grad = value_and_gradient(
+                    lambda x: reference(x, t, alpha, cap, temperature), s.double(), weights
+                )
                 assert got.dtype == dtype and got.shape == (n,) and got_grad.shape == (n, v)
                 assert close(got, want, TOL[dtype]), (v, alpha, temperature, cap, (got.double() - want).abs().max())
-                assert close(got_grad, want_grad, TOL[dtype]), (v, alpha, temperature, cap, (got_grad.double() - want_grad).abs().max())
+                assert close(got_grad, want_grad, TOL[dtype]), (
+                    v,
+                    alpha,
+                    temperature,
+                    cap,
+                    (got_grad.double() - want_grad).abs().max(),
+                )
 
 
 def test_float32_agrees_with_float64(device):
@@ -125,24 +137,34 @@ def test_float32_agrees_with_float64(device):
     for alpha in ALPHAS:
         single = kernels.dense_divergence(s, t, alpha, None, 1.3)
         double = kernels.dense_divergence(s.double(), t.double(), alpha, None, 1.3)
-        assert single.dtype == torch.float32 and double.dtype == torch.float64 and close(single, double, TOL[torch.float32])
+        assert (
+            single.dtype == torch.float32
+            and double.dtype == torch.float64
+            and close(single, double, TOL[torch.float32])
+        )
 
 
 def test_leading_shape_and_other_types(device):
     s, t = logits(6, 17, 6, device=device).reshape(2, 3, 17), logits(6, 17, 7, device=device).reshape(2, 3, 17)
     want = reference(s, t, 0.5)
-    assert kernels.dense_divergence(s, t, 0.5).shape == (2, 3) and close(kernels.dense_divergence(s, t, 0.5), want, TOL[torch.float32])
+    assert kernels.dense_divergence(s, t, 0.5).shape == (2, 3) and close(
+        kernels.dense_divergence(s, t, 0.5), want, TOL[torch.float32]
+    )
     views = s.transpose(0, 1), t.transpose(0, 1)  # not contiguous
     assert close(kernels.dense_divergence(*views, 0.5), want.transpose(0, 1), TOL[torch.float32])
     ids = torch.randint(0, 17, (2, 3, 4), generator=torch.Generator().manual_seed(0)).to(device)
     for dtype in (torch.bfloat16, torch.float16):  # cast to float32 first; the gradient comes back in the type given
         low = s.to(dtype).requires_grad_(True)
         loss = kernels.dense_divergence(low, t.to(dtype), 1.0)
-        assert loss.dtype == torch.float32 and close(loss, reference(low.detach().float(), t.to(dtype).float(), 1.0), TOL[torch.float32])
+        assert loss.dtype == torch.float32 and close(
+            loss, reference(low.detach().float(), t.to(dtype).float(), 1.0), TOL[torch.float32]
+        )
         loss.sum().backward()
         assert low.grad.dtype == dtype and bool(torch.isfinite(low.grad).all())
         picked = kernels.selected_logprob(low, ids)
-        assert picked.dtype == torch.float32 and close(picked, torch.log_softmax(low.detach().double(), -1).gather(-1, ids), TOL[torch.float32])
+        assert picked.dtype == torch.float32 and close(
+            picked, torch.log_softmax(low.detach().double(), -1).gather(-1, ids), TOL[torch.float32]
+        )
 
 
 def test_minus_infinity(device):
@@ -161,14 +183,26 @@ def test_minus_infinity(device):
         for s, t in ((both_s, both_t), (only_s, t0), (s0, only_t), (two, t0)):
             for alpha in ALPHAS:
                 for cap in (None, 0.05):
-                    got, got_grad = value_and_gradient(lambda x: kernels.dense_divergence(x, t, alpha, cap), s, torch.ones(3, device=device))
-                    want, want_grad = value_and_gradient(lambda x: kernels.reference_dense_divergence(x, t, alpha, cap) if dtype == torch.float32 else divergence(torch.log_softmax(x, -1), torch.log_softmax(t, -1), alpha, cap), s, torch.ones(3, device=device))
+                    got, got_grad = value_and_gradient(
+                        lambda x: kernels.dense_divergence(x, t, alpha, cap), s, torch.ones(3, device=device)
+                    )
+                    want, want_grad = value_and_gradient(
+                        lambda x: (
+                            kernels.reference_dense_divergence(x, t, alpha, cap)
+                            if dtype == torch.float32
+                            else divergence(torch.log_softmax(x, -1), torch.log_softmax(t, -1), alpha, cap)
+                        ),
+                        s,
+                        torch.ones(3, device=device),
+                    )
                     assert torch.allclose(got, want, rtol=1e-5, atol=1e-6), (alpha, cap, got, want)
                     assert bool(torch.isfinite(got_grad).all()) and bool(torch.isfinite(want_grad).all())
                     assert torch.allclose(got_grad, want_grad, rtol=1e-4, atol=1e-6), (alpha, cap)
         loss = kernels.dense_divergence(only_s.float(), t0.float(), 0.0)
         assert bool((loss == torch.finfo(torch.float32).max).all())  # the reference's value for an infinite forward KL
-        assert bool(torch.isinf(kernels.dense_divergence(two.float(), t0.float(), 0.0)).all())  # two such terms overflow, there as here
+        assert bool(
+            torch.isinf(kernels.dense_divergence(two.float(), t0.float(), 0.0)).all()
+        )  # two such terms overflow, there as here
 
 
 def test_the_mixture_keeps_the_half_that_exists(device):
@@ -184,12 +218,26 @@ def test_the_mixture_keeps_the_half_that_exists(device):
             p, q = torch.softmax(holed_s.double(), -1), torch.softmax(holed_t.double(), -1)
             for alpha in (0.1, 0.5, 0.9):
                 m = (1 - alpha) * p + alpha * q
-                by_hand = ((1 - alpha) * torch.where(p > 0, p * (p / m).log(), 0 * p) + alpha * torch.where(q > 0, q * (q / m).log(), 0 * q)).sum(-1)
-                one_sided = (1 - alpha) * p[:, 4] * math.log(1 / (1 - alpha)) if hole_in_teacher else alpha * q[:, 4] * math.log(1 / alpha)
+                by_hand = (
+                    (1 - alpha) * torch.where(p > 0, p * (p / m).log(), 0 * p)
+                    + alpha * torch.where(q > 0, q * (q / m).log(), 0 * q)
+                ).sum(-1)
+                one_sided = (
+                    (1 - alpha) * p[:, 4] * math.log(1 / (1 - alpha))
+                    if hole_in_teacher
+                    else alpha * q[:, 4] * math.log(1 / alpha)
+                )
                 assert bool((one_sided > 1e-4).all())  # the part an entry-wise "not a number is zero" would lose
                 for function in (kernels.dense_divergence, kernels.reference_dense_divergence):
-                    got, grad = value_and_gradient(lambda x: function(x, holed_t, alpha), holed_s, torch.ones(3, device=device))
-                    assert close(got, by_hand, TOL[got.dtype]), (function.__name__, alpha, got, by_hand)  # the PyTorch code answers in float32
+                    got, grad = value_and_gradient(
+                        lambda x: function(x, holed_t, alpha), holed_s, torch.ones(3, device=device)
+                    )
+                    assert close(got, by_hand, TOL[got.dtype]), (
+                        function.__name__,
+                        alpha,
+                        got,
+                        by_hand,
+                    )  # the PyTorch code answers in float32
                     assert bool(torch.isfinite(grad).all()) and (hole_in_teacher or bool((grad[:, 4] == 0).all()))
 
 
@@ -197,10 +245,17 @@ def test_float32_where_the_mixture_would_underflow(device):
     """With logits this far apart most probabilities are below what float32 can hold. The mixture's logarithm is
     taken in log space, so such an entry adds its tiny true amount and not the largest finite number."""
     for seed in range(4):
-        s, t = logits(5, 400, 30 + seed, torch.float32, device, scale=40.0), logits(5, 400, 40 + seed, torch.float32, device, scale=40.0)
+        s, t = (
+            logits(5, 400, 30 + seed, torch.float32, device, scale=40.0),
+            logits(5, 400, 40 + seed, torch.float32, device, scale=40.0),
+        )
         for alpha in (0.1, 0.5, 0.9):
-            got, grad = value_and_gradient(lambda x: kernels.dense_divergence(x, t, alpha), s, torch.ones(5, device=device))
-            want, want_grad = value_and_gradient(lambda x: reference(x, t, alpha), s.double(), torch.ones(5, device=device))
+            got, grad = value_and_gradient(
+                lambda x: kernels.dense_divergence(x, t, alpha), s, torch.ones(5, device=device)
+            )
+            want, want_grad = value_and_gradient(
+                lambda x: reference(x, t, alpha), s.double(), torch.ones(5, device=device)
+            )
             assert close(got, want, TOL[torch.float32]) and close(grad, want_grad, 2e-5), (seed, alpha, got, want)
 
 
@@ -212,9 +267,13 @@ def test_the_gradient_made_in_the_forward_pass(device):
     for alpha, cap in ((0.0, None), (1.0, None), (0.5, 0.01)):
         x = s.clone().requires_grad_(True)
         loss = (kernels.dense_divergence(x, t, alpha, cap) * weights).sum()
-        first, = torch.autograd.grad(loss, x, retain_graph=True)
-        second, = torch.autograd.grad(loss, x)
-        assert torch.equal(first, second) and bool((first[weights == 0] == 0).all()) and bool((first[weights != 0] != 0).any())
+        (first,) = torch.autograd.grad(loss, x, retain_graph=True)
+        (second,) = torch.autograd.grad(loss, x)
+        assert (
+            torch.equal(first, second)
+            and bool((first[weights == 0] == 0).all())
+            and bool((first[weights != 0] != 0).any())
+        )
     with torch.no_grad():
         assert not kernels.dense_divergence(s.clone().requires_grad_(True), t, 0.5).requires_grad
 
@@ -244,9 +303,22 @@ def test_very_large_logits(device):
             s[2, 0] = t[3, 0] = s.max() + 50 * scale
             for alpha in ALPHAS:
                 for temperature in (1.0, 0.7):
-                    got, got_grad = value_and_gradient(lambda x: kernels.dense_divergence(x, t, alpha, None, temperature), s, torch.ones(4, device=device))
-                    want, want_grad = value_and_gradient(lambda x: reference(x, t, alpha, None, temperature), s.double(), torch.ones(4, device=device))
-                    assert bool(torch.isfinite(got).all()) and close(got, want, TOL[dtype]), (scale, offset, alpha, temperature, got, want)
+                    got, got_grad = value_and_gradient(
+                        lambda x: kernels.dense_divergence(x, t, alpha, None, temperature),
+                        s,
+                        torch.ones(4, device=device),
+                    )
+                    want, want_grad = value_and_gradient(
+                        lambda x: reference(x, t, alpha, None, temperature), s.double(), torch.ones(4, device=device)
+                    )
+                    assert bool(torch.isfinite(got).all()) and close(got, want, TOL[dtype]), (
+                        scale,
+                        offset,
+                        alpha,
+                        temperature,
+                        got,
+                        want,
+                    )
                     assert close(got_grad, want_grad, TOL[dtype]), (scale, offset, alpha, temperature)
 
 
@@ -258,14 +330,22 @@ def test_gradient_identities(device):
         shift = torch.tensor([0.0, 1.0, -7.5, 100.0, 3.25], dtype=dtype, device=device).unsqueeze(-1)
         for alpha in ALPHAS:
             for cap in (None, clear_cap(s, t, alpha)):
-                loss, gradient = value_and_gradient(lambda x: kernels.dense_divergence(x, t, alpha, cap, 0.9), s, torch.ones(5, device=device))
+                loss, gradient = value_and_gradient(
+                    lambda x: kernels.dense_divergence(x, t, alpha, cap, 0.9), s, torch.ones(5, device=device)
+                )
                 assert float(gradient.double().sum(-1).abs().max()) <= 50 * TOL[dtype]
-                moved, moved_gradient = value_and_gradient(lambda x: kernels.dense_divergence(x, t, alpha, cap, 0.9), s + shift, torch.ones(5, device=device))
+                moved, moved_gradient = value_and_gradient(
+                    lambda x: kernels.dense_divergence(x, t, alpha, cap, 0.9), s + shift, torch.ones(5, device=device)
+                )
                 assert close(moved, loss, 5 * TOL[dtype]) and close(moved_gradient, gradient, 5 * TOL[dtype])
-            same, same_gradient = value_and_gradient(lambda x: kernels.dense_divergence(x, s, alpha), s, torch.ones(5, device=device))
+            same, same_gradient = value_and_gradient(
+                lambda x: kernels.dense_divergence(x, s, alpha), s, torch.ones(5, device=device)
+            )
             assert float(same.abs().max()) <= TOL[dtype] and float(same_gradient.abs().max()) <= TOL[dtype]
             assert bool((kernels.dense_divergence(s, t, alpha) > 0).all())
-        assert bool((kernels.dense_divergence(s, s, 0.0) == 0).all()) and bool((kernels.dense_divergence(s, s, 1.0) == 0).all())
+        assert bool((kernels.dense_divergence(s, s, 0.0) == 0).all()) and bool(
+            (kernels.dense_divergence(s, s, 1.0) == 0).all()
+        )
 
 
 def test_gradcheck_on_the_float64_build(device):
@@ -273,11 +353,17 @@ def test_gradcheck_on_the_float64_build(device):
     for alpha in ALPHAS:
         for temperature in (1.0, 0.7):
             for cap in (None, clear_cap(s, t, alpha, temperature)):
-                assert cap is None or float((terms(s, t, alpha, temperature) - cap).abs().min()) > 1e-4  # no kink within reach of the finite difference
-                assert torch.autograd.gradcheck(lambda x: kernels.dense_divergence(x, t, alpha, cap, temperature), (s.clone().requires_grad_(True),))
+                assert (
+                    cap is None or float((terms(s, t, alpha, temperature) - cap).abs().min()) > 1e-4
+                )  # no kink within reach of the finite difference
+                assert torch.autograd.gradcheck(
+                    lambda x: kernels.dense_divergence(x, t, alpha, cap, temperature), (s.clone().requires_grad_(True),)
+                )
     ids = torch.tensor([[0, 3, 3], [6, 1, 2], [5, 5, 5]], device=device)  # with tokens chosen twice and three times
     for temperature in (1.0, 0.7):
-        assert torch.autograd.gradcheck(lambda x: kernels.selected_logprob(x, ids, temperature), (s.clone().requires_grad_(True),))
+        assert torch.autograd.gradcheck(
+            lambda x: kernels.selected_logprob(x, ids, temperature), (s.clone().requires_grad_(True),)
+        )
     with pytest.raises(RuntimeError):  # no second derivative through the kernels
         x = s.clone().requires_grad_(True)
         (first,) = torch.autograd.grad(kernels.dense_divergence(x, t, 0.5).sum(), x, create_graph=True)
@@ -326,13 +412,22 @@ def test_selected_logprob_equals_the_reference(v, dtype, device):
         weights = torch.randn(n, k, generator=generator, dtype=torch.float64).to(device)
         for temperature in (1.0, 0.7):
             got, got_grad = value_and_gradient(lambda x: kernels.selected_logprob(x, ids, temperature), s, weights)
-            want, want_grad = value_and_gradient(lambda x: torch.log_softmax(x / temperature, -1).gather(-1, ids), s.double(), weights)
+            want, want_grad = value_and_gradient(
+                lambda x: torch.log_softmax(x / temperature, -1).gather(-1, ids), s.double(), weights
+            )
             assert got.dtype == dtype and got.shape == (n, k)
             assert torch.allclose(got.double(), want, rtol=TOL[dtype], atol=TOL[dtype]), (v, k, temperature)
-            assert close(got_grad, want_grad, TOL[dtype]), (v, k, temperature, (got_grad.double() - want_grad).abs().max())
+            assert close(got_grad, want_grad, TOL[dtype]), (
+                v,
+                k,
+                temperature,
+                (got_grad.double() - want_grad).abs().max(),
+            )
     big = logits(n, v, 22, dtype, device, 1e3) + 3e4
     ids = torch.randint(0, v, (n, 2), generator=generator).to(device)
-    assert close(kernels.selected_logprob(big, ids, 0.7), torch.log_softmax(big.double() / 0.7, -1).gather(-1, ids), TOL[dtype])
+    assert close(
+        kernels.selected_logprob(big, ids, 0.7), torch.log_softmax(big.double() / 0.7, -1).gather(-1, ids), TOL[dtype]
+    )
 
 
 def test_token_ids_outside_the_vocabulary(device):
@@ -360,17 +455,34 @@ def test_every_objective_is_the_same_with_and_without_kernels(device, monkeypatc
     forced = "c" if device.type == "cpu" else "cuda"
     generator = torch.Generator().manual_seed(24)
     B, T, V = 3, 5, 29
-    student, teacher = logits(B * T, V, 25, device=device).reshape(B, T, V), logits(B * T, V, 26, device=device).reshape(B, T, V)
+    student, teacher = (
+        logits(B * T, V, 25, device=device).reshape(B, T, V),
+        logits(B * T, V, 26, device=device).reshape(B, T, V),
+    )
     ids = torch.randint(0, V, (B, T), generator=generator).to(device)
     mask = torch.ones(B, T, dtype=torch.bool, device=device)
     mask[1, 3:] = False
-    rollout = (torch.log_softmax(student, -1).gather(-1, ids.unsqueeze(-1)).squeeze(-1) + 0.1 * torch.randn(B, T, generator=generator).to(device)).detach()
+    rollout = (
+        torch.log_softmax(student, -1).gather(-1, ids.unsqueeze(-1)).squeeze(-1)
+        + 0.1 * torch.randn(B, T, generator=generator).to(device)
+    ).detach()
     objectives = [
-        Objective(mode="sampled_token"), Objective(mode="sampled_token", temperature=0.7), Objective(mode="sampled_token", advantage_clip=0.3),
-        Objective(mode="sampled_token", position_weighting="iw_opd"), Objective(mode="sampled_token", is_clip=2.0),
-        Objective(mode="student_topk", alpha=0.5, top_k=6), Objective(mode="student_topk", alpha=1.0, top_k=6, add_tail=False, temperature=0.7), Objective(mode="student_topk", alpha=0.0, top_k=100, is_clip=2.0),
-        Objective(mode="teacher_topk", alpha=0.0, top_k=6), Objective(mode="teacher_topk", alpha=0.5, top_k=4, add_tail=False, temperature=1.5),
-        *[Objective(mode="full_logits", alpha=alpha, pointwise_clip=cap, temperature=temperature, skip_first=1) for alpha in ALPHAS for cap in (None, 0.011) for temperature in (1.0, 0.7)],
+        Objective(mode="sampled_token"),
+        Objective(mode="sampled_token", temperature=0.7),
+        Objective(mode="sampled_token", advantage_clip=0.3),
+        Objective(mode="sampled_token", position_weighting="iw_opd"),
+        Objective(mode="sampled_token", is_clip=2.0),
+        Objective(mode="student_topk", alpha=0.5, top_k=6),
+        Objective(mode="student_topk", alpha=1.0, top_k=6, add_tail=False, temperature=0.7),
+        Objective(mode="student_topk", alpha=0.0, top_k=100, is_clip=2.0),
+        Objective(mode="teacher_topk", alpha=0.0, top_k=6),
+        Objective(mode="teacher_topk", alpha=0.5, top_k=4, add_tail=False, temperature=1.5),
+        *[
+            Objective(mode="full_logits", alpha=alpha, pointwise_clip=cap, temperature=temperature, skip_first=1)
+            for alpha in ALPHAS
+            for cap in (None, 0.011)
+            for temperature in (1.0, 0.7)
+        ],
     ]
     for objective in objectives:
         for sparse in (False, True):
@@ -379,7 +491,9 @@ def test_every_objective_is_the_same_with_and_without_kernels(device, monkeypatc
             results = []
             for mode in (forced, "off"):
                 monkeypatch.setenv("NANODISTILLATION_KERNELS", mode)
-                signal = TeacherSignal.from_logits(teacher, ids, mask, keep_logits=not sparse, top_k=V if sparse else None)
+                signal = TeacherSignal.from_logits(
+                    teacher, ids, mask, keep_logits=not sparse, top_k=V if sparse else None
+                )
                 x = student.clone().requires_grad_(True)
                 for rollout_logprobs in (None, rollout):
                     per_token = objective.per_token(x, ids, signal, rollout_logprobs)
@@ -389,7 +503,11 @@ def test_every_objective_is_the_same_with_and_without_kernels(device, monkeypatc
             half = len(results) // 2
             for with_kernels, without in zip(results[:half], results[half:]):
                 for got, want in zip(with_kernels, without):
-                    assert torch.allclose(got, want, rtol=1e-4, atol=2e-6), (objective, sparse, (got - want).abs().max())
+                    assert torch.allclose(got, want, rtol=1e-4, atol=2e-6), (
+                        objective,
+                        sparse,
+                        (got - want).abs().max(),
+                    )
 
 
 def test_a_step_is_the_same_with_and_without_kernels(student, teacher, tokenizer, rows, device, monkeypatch):
@@ -403,12 +521,24 @@ def test_a_step_is_the_same_with_and_without_kernels(student, teacher, tokenizer
         for mode in (forced, "off"):
             monkeypatch.setenv("NANODISTILLATION_KERNELS", mode)
             student.zero_grad()
-            loss, metrics = nd.distill_step(student, tokenizer, rows, nd.get(name), teacher=LocalModel(teacher, PAD, EOS), rollouts=rollouts)
+            loss, metrics = nd.distill_step(
+                student, tokenizer, rows, nd.get(name), teacher=LocalModel(teacher, PAD, EOS), rollouts=rollouts
+            )
             loss.backward()
-            results.append((loss.detach(), torch.cat([p.grad.flatten() for p in student.parameters() if p.grad is not None]), metrics))
+            results.append(
+                (
+                    loss.detach(),
+                    torch.cat([p.grad.flatten() for p in student.parameters() if p.grad is not None]),
+                    metrics,
+                )
+            )
         (loss, gradient, metrics), (loss_off, gradient_off, metrics_off) = results
-        assert torch.allclose(loss, loss_off, rtol=1e-4, atol=1e-6) and torch.allclose(gradient, gradient_off, rtol=1e-3, atol=1e-6), name
-        assert metrics.keys() == metrics_off.keys() and all(abs(metrics[key] - metrics_off[key]) < 1e-4 for key in metrics), name
+        assert torch.allclose(loss, loss_off, rtol=1e-4, atol=1e-6) and torch.allclose(
+            gradient, gradient_off, rtol=1e-3, atol=1e-6
+        ), name
+        assert metrics.keys() == metrics_off.keys() and all(
+            abs(metrics[key] - metrics_off[key]) < 1e-4 for key in metrics
+        ), name
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -426,7 +556,12 @@ def test_status_and_the_environment_variable(monkeypatch):
     s, t = logits(3, 11, 27), logits(3, 11, 28)
     monkeypatch.setenv("NANODISTILLATION_KERNELS", "auto")
     status = kernels.status()
-    assert status["mode"] == "auto" and status["cpu"] == "c" and "compiler" in status["cpu_reason"] and status["threads"] == torch.get_num_threads()
+    assert (
+        status["mode"] == "auto"
+        and status["cpu"] == "c"
+        and "compiler" in status["cpu_reason"]
+        and status["threads"] == torch.get_num_threads()
+    )
     assert status["cuda"] in {"cuda", "torch"} and status["cuda_reason"]
     with_kernels = kernels.dense_divergence(s, t, 0.5)
     monkeypatch.setenv("NANODISTILLATION_KERNELS", "off")
@@ -434,7 +569,9 @@ def test_status_and_the_environment_variable(monkeypatch):
     assert torch.equal(kernels.dense_divergence(s, t, 0.5), kernels.reference_dense_divergence(s, t, 0.5))
     assert close(with_kernels, kernels.reference_dense_divergence(s, t, 0.5), TOL[torch.float32])
     monkeypatch.setenv("NANODISTILLATION_KERNELS", "cuda")  # only the CUDA kernels: CPU tensors use PyTorch
-    assert kernels.status()["cpu"] == "torch" and torch.equal(kernels.dense_divergence(s, t, 0.5), kernels.reference_dense_divergence(s, t, 0.5))
+    assert kernels.status()["cpu"] == "torch" and torch.equal(
+        kernels.dense_divergence(s, t, 0.5), kernels.reference_dense_divergence(s, t, 0.5)
+    )
     monkeypatch.setenv("NANODISTILLATION_KERNELS", "fast")
     with pytest.raises(ValueError):
         kernels.dense_divergence(s, t, 0.5)
@@ -509,7 +646,12 @@ def test_rows_split_over_threads(monkeypatch):
             for threads, floor in ((1, _c.MIN_ELEMENTS_PER_THREAD), (2, 1)):
                 torch.set_num_threads(threads)
                 monkeypatch.setattr(_c, "MIN_ELEMENTS_PER_THREAD", floor)
-                results.append((*value_and_gradient(lambda x: kernels.dense_divergence(x, t, 0.5), s, torch.ones(n)), *value_and_gradient(lambda x: kernels.selected_logprob(x, ids), s, torch.ones(n, 4))))
+                results.append(
+                    (
+                        *value_and_gradient(lambda x: kernels.dense_divergence(x, t, 0.5), s, torch.ones(n)),
+                        *value_and_gradient(lambda x: kernels.selected_logprob(x, ids), s, torch.ones(n, 4)),
+                    )
+                )
             assert all(torch.equal(one, two) for one, two in zip(*results)), n
     finally:
         torch.set_num_threads(before)
@@ -520,7 +662,11 @@ def test_apple_mps_tensors_use_pytorch(monkeypatch):
     monkeypatch.setenv("NANODISTILLATION_KERNELS", "auto")
     s, t = logits(3, 11, 33), logits(3, 11, 34)
     on_mps = kernels.dense_divergence(s.to("mps"), t.to("mps"), 0.5)
-    assert kernels._backend(s.to("mps")) is None and on_mps.device.type == "mps" and close(on_mps, reference(s, t, 0.5), 1e-4)
+    assert (
+        kernels._backend(s.to("mps")) is None
+        and on_mps.device.type == "mps"
+        and close(on_mps, reference(s, t, 0.5), 1e-4)
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -531,7 +677,10 @@ def test_apple_mps_tensors_use_pytorch(monkeypatch):
 def cxx():
     import os
 
-    return next((name for name in (os.environ.get("CXX"), "c++", "clang++", "g++") if name and shutil.which(name.split()[0])), None)
+    return next(
+        (name for name in (os.environ.get("CXX"), "c++", "clang++", "g++") if name and shutil.which(name.split()[0])),
+        None,
+    )
 
 
 @pytest.fixture(scope="module")
@@ -539,7 +688,9 @@ def stand_in():
     """The real nd_cuda.cu compiled for the CPU: `nd_threads_*` and `nd_play_*` of tests/kernels/cuda_on_cpu.cpp."""
     if cxx() is None or _c.compiler() is None:
         pytest.skip("no C and C++ compiler")
-    library = ctypes.CDLL(str(_c.build(STAND_IN, ("-O3", "-fPIC", "-shared", "-std=c++17", "-pthread", "-ffp-contract=off"), cxx())))  # no fused multiply-add, as in the C build: bit for bit needs the same arithmetic
+    library = ctypes.CDLL(
+        str(_c.build(STAND_IN, ("-O3", "-fPIC", "-shared", "-std=c++17", "-pthread", "-ffp-contract=off"), cxx()))
+    )  # no fused multiply-add, as in the C build: bit for bit needs the same arithmetic
     pointer, size, real, integer = ctypes.c_void_p, ctypes.c_int64, ctypes.c_double, ctypes.c_int
     for suffix in ("f32", "f64"):
         for how, extra in (("threads", [integer]), ("play", [integer, integer, ctypes.c_uint])):
@@ -558,7 +709,9 @@ def run_block(library, how, kernel, s, other, g, want_grad, *settings):
     address = lambda tensor: None if tensor is None else tensor.data_ptr()
     first, second = (None, out) if want_grad else (out, None)
     middle = (n, v) if kernel == "dense_divergence" else (n, v, other.shape[1])
-    getattr(library, f"nd_{how}_{kernel}_{_c.SUFFIX[s.dtype]}")(address(s), address(other), address(g), address(first), address(second), *middle, *settings)
+    getattr(library, f"nd_{how}_{kernel}_{_c.SUFFIX[s.dtype]}")(
+        address(s), address(other), address(g), address(first), address(second), *middle, *settings
+    )
     return out
 
 
@@ -599,11 +752,20 @@ def test_a_played_block_does_not_depend_on_the_order_of_its_threads(stand_in, dt
             for nt in (1, 2, 3, 8, 32, 256):
                 forward = run_block(stand_in, "play", kernel, s, other, upstream, want_grad, *settings, nt, 0, 0)
                 for order, seed in ((1, 0), (2, 1), (2, 2), (2, 3)):
-                    again = run_block(stand_in, "play", kernel, s, other, upstream, want_grad, *settings, nt, order, seed)
+                    again = run_block(
+                        stand_in, "play", kernel, s, other, upstream, want_grad, *settings, nt, order, seed
+                    )
                     assert torch.equal(forward, again), (kernel, s.shape, settings, want_grad, nt, order, seed)
                 if nt == 1:
                     assert torch.equal(forward, from_c), (kernel, s.shape, settings, want_grad)
-                assert close(forward, from_c, TOL[dtype]), (kernel, s.shape, settings, want_grad, nt, (forward - from_c).abs().max())
+                assert close(forward, from_c, TOL[dtype]), (
+                    kernel,
+                    s.shape,
+                    settings,
+                    want_grad,
+                    nt,
+                    (forward - from_c).abs().max(),
+                )
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
@@ -617,7 +779,10 @@ def test_the_cuda_kernel_text_on_real_threads(stand_in, dtype):
                 played = run_block(stand_in, "play", kernel, s, other, upstream, want_grad, *settings, nt, 0, 0)
                 at_once = run_block(stand_in, "threads", kernel, s, other, upstream, want_grad, *settings, nt)
                 assert torch.equal(played, at_once), (kernel, s.shape, settings, want_grad, nt)
-            assert torch.equal(run_block(stand_in, "threads", kernel, s, other, upstream, want_grad, *settings, 1), c_kernel(kernel, s, other, g, want_grad, settings))
+            assert torch.equal(
+                run_block(stand_in, "threads", kernel, s, other, upstream, want_grad, *settings, 1),
+                c_kernel(kernel, s, other, g, want_grad, settings),
+            )
 
 
 def test_the_cuda_kernel_text_under_thread_sanitizer():
@@ -650,7 +815,9 @@ def test_the_python_side_of_the_cuda_build(stand_in, monkeypatch):
     def launch(name, like, rows, *arguments):
         launches.append((name, arguments))
         values = [argument if isinstance(argument, int) else argument.value for argument in arguments]
-        getattr(stand_in, name.replace("nd_", "nd_threads_", 1))(*[value or None for value in values[:5]], rows, *values[5:], 4)
+        getattr(stand_in, name.replace("nd_", "nd_threads_", 1))(
+            *[value or None for value in values[:5]], rows, *values[5:], 4
+        )
 
     monkeypatch.setattr(_cuda, "_launch", launch)
     monkeypatch.setattr(kernels, "_backend", lambda *tensors: _cuda)
@@ -659,11 +826,15 @@ def test_the_python_side_of_the_cuda_build(stand_in, monkeypatch):
         ids = torch.randint(0, 48, (5, 3), generator=torch.Generator().manual_seed(45))
         weights = torch.randn(5, 3, generator=torch.Generator().manual_seed(46), dtype=torch.float64)
         for alpha, cap in ((0.0, None), (0.5, clear_cap(s, t, 0.5, 0.7)), (1.0, None)):
-            got, got_grad = value_and_gradient(lambda x: kernels.dense_divergence(x, t, alpha, cap, 0.7), s, weights[:, 0])
+            got, got_grad = value_and_gradient(
+                lambda x: kernels.dense_divergence(x, t, alpha, cap, 0.7), s, weights[:, 0]
+            )
             want, want_grad = value_and_gradient(lambda x: reference(x, t, alpha, cap, 0.7), s.double(), weights[:, 0])
             assert close(got, want, TOL[dtype]) and close(got_grad, want_grad, TOL[dtype])
         got, got_grad = value_and_gradient(lambda x: kernels.selected_logprob(x, ids, 0.7), s, weights)
-        want, want_grad = value_and_gradient(lambda x: torch.log_softmax(x / 0.7, -1).gather(-1, ids), s.double(), weights)
+        want, want_grad = value_and_gradient(
+            lambda x: torch.log_softmax(x / 0.7, -1).gather(-1, ids), s.double(), weights
+        )
         assert close(got, want, TOL[dtype]) and close(got_grad, want_grad, TOL[dtype])
 
     text = (SOURCES / "nd_cuda.cu").read_text()
@@ -671,7 +842,7 @@ def test_the_python_side_of_the_cuda_build(stand_in, monkeypatch):
     assert {name for name, _ in launches} == set(_cuda.NAMES)
     as_passed = {"pointer": int, "long long": ctypes.c_int64, "double": ctypes.c_double, "int": ctypes.c_int32}
     for name, arguments in launches:
-        declared = re.search(r"ND_\(%s\)\((.*?)\) \{" % name[:-4], text).group(1).split(", ")
+        declared = re.search(rf"ND_\({name[:-4]}\)\((.*?)\) \{{", text).group(1).split(", ")
         kinds = ["pointer" if "*" in parameter else parameter.rsplit(" ", 1)[0] for parameter in declared]
         assert [type(argument) for argument in arguments] == [as_passed[kind] for kind in kinds], (name, kinds)
 
@@ -680,7 +851,20 @@ def test_the_text_given_to_nvrtc_is_valid_cuda(tmp_path):
     """clang's CUDA mode, without a CUDA toolkit, accepts the translation unit; and it refuses device code that calls
     host code and a phase that is not device code, which shows that it looks."""
     clang = shutil.which("clang++")
-    command = [clang, "-x", "cuda", "--cuda-host-only", "-nocudainc", "-nocudalib", "-fsyntax-only", "-std=c++17", "-Wall", "-Wextra", "-include", str(STAND_IN.parent / "cuda_syntax.h")]
+    command = [
+        clang,
+        "-x",
+        "cuda",
+        "--cuda-host-only",
+        "-nocudainc",
+        "-nocudalib",
+        "-fsyntax-only",
+        "-std=c++17",
+        "-Wall",
+        "-Wextra",
+        "-include",
+        str(STAND_IN.parent / "cuda_syntax.h"),
+    ]
 
     def check(text):
         (tmp_path / "unit.cu").write_text(text)
@@ -692,7 +876,9 @@ def test_the_text_given_to_nvrtc_is_valid_cuda(tmp_path):
     assert "#include" not in source and all(name[:-4] in source for name in _cuda.NAMES)
     checked = check(source)
     assert checked.returncode == 0, checked.stderr[-2000:]
-    calls_host = "float host_only(float);\n" + source.replace("ND_EXP((c->s[j] - ms) * c->it)", "host_only((c->s[j] - ms) * c->it)", 1)
+    calls_host = "float host_only(float);\n" + source.replace(
+        "ND_EXP((c->s[j] - ms) * c->it)", "host_only((c->s[j] - ms) * c->it)", 1
+    )
     not_device = source.replace("static __device__ __forceinline__", "static inline")
     assert calls_host != "float host_only(float);\n" + source and not_device != source
     assert check(calls_host).returncode != 0 and check(not_device).returncode != 0
@@ -730,7 +916,9 @@ def test_cuda_agrees_with_c(gpu, dtype, monkeypatch):
             upstream = g.to(gpu) if want_grad else None
             if kernel == "dense_divergence":
                 alpha, cap, has_cap, inv_temp = settings
-                on_gpu = _cuda.dense(s.to(gpu), other.to(gpu), upstream, alpha, cap if has_cap else None, inv_temp, want_grad)
+                on_gpu = _cuda.dense(
+                    s.to(gpu), other.to(gpu), upstream, alpha, cap if has_cap else None, inv_temp, want_grad
+                )
             else:
                 on_gpu = _cuda.selected(s.to(gpu), other.to(gpu), upstream, settings[0], want_grad)
             assert close(on_gpu, on_cpu, TOL[dtype]), (kernel, s.shape, settings, want_grad)
@@ -746,7 +934,9 @@ def test_cuda_many_rows_and_large_vocabularies(gpu, n, v):
         want, want_grad = value_and_gradient(lambda x: reference(x, t, alpha), s.double(), weights)
         assert close(got, want, TOL[torch.float32]) and close(got_grad, want_grad, TOL[torch.float32]), (n, v, alpha)
     ids = torch.topk(s, 16, dim=-1).indices
-    assert close(kernels.selected_logprob(s, ids), torch.log_softmax(s.double(), -1).gather(-1, ids), TOL[torch.float32])
+    assert close(
+        kernels.selected_logprob(s, ids), torch.log_softmax(s.double(), -1).gather(-1, ids), TOL[torch.float32]
+    )
 
 
 @pytest.mark.cuda

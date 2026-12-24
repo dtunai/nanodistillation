@@ -1,9 +1,14 @@
-"""The check that a served model and the student share one tokenizer.
-"""
+"""The check that a served model and the student share one tokenizer."""
 
 from __future__ import annotations
 
-PROBES = ("Hello, world!", " The quick brown fox, 1234567890.", "def f(x):\n    return x ** 2\n", "naïve café, 東京, Привет, 🙂", "<think>\n\n</think>")
+PROBES = (
+    "Hello, world!",
+    " The quick brown fox, 1234567890.",
+    "def f(x):\n    return x ** 2\n",
+    "naïve café, 東京, Привет, 🙂",
+    "<think>\n\n</think>",
+)
 
 
 def check_tokenizer(server, tokenizer, texts=None) -> None:
@@ -16,4 +21,6 @@ def check_tokenizer(server, tokenizer, texts=None) -> None:
     for text in [*PROBES, *tokenizer.all_special_tokens] if texts is None else texts:
         ours, theirs = list(tokenizer(text, add_special_tokens=False)["input_ids"]), server.tokenize(text)
         if ours != theirs:
-            raise ValueError(f"the served model and the student's tokenizer disagree on {text!r}: {theirs[:12]} against {ours[:12]}; token-level distillation needs one tokenizer")
+            raise ValueError(
+                f"the served model and the student's tokenizer disagree on {text!r}: {theirs[:12]} against {ours[:12]}; token-level distillation needs one tokenizer"
+            )

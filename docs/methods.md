@@ -2,7 +2,8 @@
 
 ```python
 import nanodistillation as nd
-nd.available()   # ['gkd', 'iw_opd', 'mopd', 'opd', 'opd_student_topk', 'opd_topk', 'opsd', 'sdft', 'sdft_paper', 'sdpo', 'sdpo_paper']
+
+nd.available()  # ['gkd', 'iw_opd', 'mopd', 'opd', 'opd_student_topk', 'opd_topk', 'opsd', 'sdft', 'sdft_paper', 'sdpo', 'sdpo_paper']
 ```
 
 | Recipe | Teacher | Shown to the teacher | Objective | Source | Same method in TRL 1.20 |

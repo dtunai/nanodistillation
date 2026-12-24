@@ -28,7 +28,14 @@ def gap(model) -> float:
     """Exact reverse KL between student and teacher on fresh student samples: the thing every method here lowers."""
     torch.manual_seed(123)
     with torch.no_grad():
-        loss, _ = nd.distill_step(model, tokenizer, rows * 16, nd.get("gkd", alpha=1.0), teacher=LocalModel(teacher, PAD, EOS), max_completion_length=6)
+        loss, _ = nd.distill_step(
+            model,
+            tokenizer,
+            rows * 16,
+            nd.get("gkd", alpha=1.0),
+            teacher=LocalModel(teacher, PAD, EOS),
+            max_completion_length=6,
+        )
     return float(loss)
 
 
@@ -42,8 +49,12 @@ with FakeServer(teacher, PAD, EOS) as server:
         optimizer = torch.optim.Adam(model.parameters(), lr=3e-3)
         before = gap(model)
         for _ in range(80):
-            loss, metrics = nd.distill_step(model, tokenizer, rows * (samples // 4), nd.get(name), teacher=served_teacher, max_completion_length=6)
+            loss, metrics = nd.distill_step(
+                model, tokenizer, rows * (samples // 4), nd.get(name), teacher=served_teacher, max_completion_length=6
+            )
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
-        print(f"{name:9s} {samples:3d} samples a step: reverse KL to the teacher {before:.3f} -> {gap(model):.3f} after 80 steps")
+        print(
+            f"{name:9s} {samples:3d} samples a step: reverse KL to the teacher {before:.3f} -> {gap(model):.3f} after 80 steps"
+        )

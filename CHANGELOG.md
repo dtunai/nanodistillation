@@ -17,6 +17,8 @@ a minor version may change the API.
 - Recipe `opd_student_topk`: reverse KL on the student's top-k tokens, both sides renormalized (arXiv 2604.13016, equation 5).
 - Chat-template arguments for the student's and the teacher's prompt (a thinking switch, for example), several end tokens, and a check that a served teacher has the student's tokenizer.
 - `Router`: a teacher named `default` takes rows whose teacher name is missing or unknown.
+- `unregister(name)` takes a recipe out of the registry.
+- Documentation in `docs/`, a `CONTRIBUTING.md`, type information (`py.typed`), and Ruff for linting and formatting, checked in CI.
 
 ### Changed
 

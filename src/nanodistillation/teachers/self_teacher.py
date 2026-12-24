@@ -1,5 +1,4 @@
-"""The student as its own teacher: at its starting weights, at its current weights, or as a moving average.
-"""
+"""The student as its own teacher: at its starting weights, at its current weights, or as a moving average."""
 
 from __future__ import annotations
 
@@ -21,7 +20,15 @@ class SelfTeacher:
     adapter switched off, TRL's own SDFT and SDPO trainers do this without a copy.
     """
 
-    def __init__(self, student, pad_token_id: int, eos_token_id=None, kind: str = "base", update_rate: float = 0.05, sync_steps: int = 1):
+    def __init__(
+        self,
+        student,
+        pad_token_id: int,
+        eos_token_id=None,
+        kind: str = "base",
+        update_rate: float = 0.05,
+        sync_steps: int = 1,
+    ):
         if kind not in {"base", "live", "ema"}:
             raise ValueError(f"unknown self-teacher kind {kind!r}")
         self.kind, self.update_rate, self.sync_steps = kind, update_rate, sync_steps
@@ -37,6 +44,6 @@ class SelfTeacher:
         """Call after an optimizer step. Returns True when the teacher's weights moved."""
         if self.kind != "ema" or global_step % max(self.sync_steps, 1) != 0:
             return False
-        for teacher_param, student_param in zip(self.model.parameters(), student.parameters()):
+        for teacher_param, student_param in zip(self.model.parameters(), student.parameters(), strict=True):
             teacher_param.lerp_(student_param.detach().to(teacher_param.device), self.update_rate)
         return True

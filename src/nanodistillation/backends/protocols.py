@@ -1,5 +1,4 @@
-"""The two things a method needs from a model that runs somewhere: samples and scores.
-"""
+"""The two things a method needs from a model that runs somewhere: samples and scores."""
 
 from __future__ import annotations
 
@@ -24,7 +23,16 @@ class Rollouts:
 
 @runtime_checkable
 class Sampler(Protocol):
-    def sample(self, prompt_ids: list[list[int]], *, max_new_tokens: int = 128, temperature: float = 1.0, top_p: float = 1.0, top_k: int = 0, stop_token_ids: list[int] | None = None) -> Rollouts: ...
+    def sample(
+        self,
+        prompt_ids: list[list[int]],
+        *,
+        max_new_tokens: int = 128,
+        temperature: float = 1.0,
+        top_p: float = 1.0,
+        top_k: int = 0,
+        stop_token_ids: list[int] | None = None,
+    ) -> Rollouts: ...
 
 
 @runtime_checkable
@@ -38,4 +46,13 @@ class Scorer(Protocol):
 
     capabilities: frozenset
 
-    def score(self, prompt_ids: list[list[int]], completion_ids: list[list[int]], *, top_k: int = 0, candidate_ids: list[list[list[int]]] | None = None, dense: bool = False, temperature: float = 1.0) -> TeacherSignal: ...
+    def score(
+        self,
+        prompt_ids: list[list[int]],
+        completion_ids: list[list[int]],
+        *,
+        top_k: int = 0,
+        candidate_ids: list[list[list[int]]] | None = None,
+        dense: bool = False,
+        temperature: float = 1.0,
+    ) -> TeacherSignal: ...

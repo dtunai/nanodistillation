@@ -46,7 +46,9 @@ def compiler() -> str | None:
 def cache_dir() -> Path:
     root = os.environ.get("NANODISTILLATION_CACHE")
     if not root:
-        root = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "nanodistillation")
+        root = os.path.join(
+            os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "nanodistillation"
+        )
     return Path(root)
 
 
@@ -57,7 +59,14 @@ def build(source: Path, flags: tuple = FLAGS, cc: str | None = None) -> Path:
     if cc is None:
         raise RuntimeError("no C compiler found (looked for $CC, cc, gcc and clang)")
     digest = hashlib.sha256()
-    for part in (cc, " ".join(flags), platform.platform(), source.read_bytes(), (HERE / "nd_kernels.h").read_bytes(), (HERE / "nd_cuda.cu").read_bytes()):
+    for part in (
+        cc,
+        " ".join(flags),
+        platform.platform(),
+        source.read_bytes(),
+        (HERE / "nd_kernels.h").read_bytes(),
+        (HERE / "nd_cuda.cu").read_bytes(),
+    ):
         digest.update(part if isinstance(part, bytes) else part.encode())
         digest.update(b"\0")
     name = f"{source.stem}-{digest.hexdigest()[:16]}.so"
@@ -77,7 +86,9 @@ def build(source: Path, flags: tuple = FLAGS, cc: str | None = None) -> Path:
         except OSError:
             continue  # a folder that cannot be written: try the next one
         try:
-            done = subprocess.run([*cc.split(), *flags, f"-I{HERE}", str(source), "-o", temporary, "-lm"], capture_output=True, text=True)
+            done = subprocess.run(
+                [*cc.split(), *flags, f"-I{HERE}", str(source), "-o", temporary, "-lm"], capture_output=True, text=True
+            )
             if done.returncode != 0:
                 raise RuntimeError(f"{cc} could not compile {source.name}: {done.stderr.strip()[-800:]}")
             os.chmod(temporary, 0o755)
@@ -121,7 +132,10 @@ def library():
                     pointer, size, real = ctypes.c_void_p, ctypes.c_int64, ctypes.c_double
                     for suffix in SUFFIX.values():
                         dense = getattr(lib, f"nd_dense_divergence_{suffix}")
-                        dense.argtypes, dense.restype = [pointer] * 5 + [size, size, real, real, ctypes.c_int, real], None
+                        dense.argtypes, dense.restype = (
+                            [pointer] * 5 + [size, size, real, real, ctypes.c_int, real],
+                            None,
+                        )
                         selected = getattr(lib, f"nd_selected_logprob_{suffix}")
                         selected.argtypes, selected.restype = [pointer] * 5 + [size, size, size, real], None
                     _library = lib
@@ -158,7 +172,19 @@ def dense(s, t, g, alpha: float, cap: float | None, inv_temp: float, want_grad: 
     function = getattr(library(), f"nd_dense_divergence_{SUFFIX[s.dtype]}")
 
     def call(first, last):
-        function(_at(s, first, v), _at(t, first, v), None if both else _at(g, first, 1), _at(loss, first, 1), _at(grad, first, v), last - first, v, alpha, cap or 0.0, cap is not None, inv_temp)
+        function(
+            _at(s, first, v),
+            _at(t, first, v),
+            None if both else _at(g, first, 1),
+            _at(loss, first, 1),
+            _at(grad, first, v),
+            last - first,
+            v,
+            alpha,
+            cap or 0.0,
+            cap is not None,
+            inv_temp,
+        )
 
     _over_rows(call, n, n * v)
     return (loss, grad) if both else (grad if want_grad else loss)

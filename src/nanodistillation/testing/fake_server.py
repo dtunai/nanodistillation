@@ -6,7 +6,6 @@ the documented request and response shapes it was written from.
 from __future__ import annotations
 
 import json
-import math
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -16,7 +15,16 @@ from ..backends.local import LocalModel, eval_mode
 
 
 class FakeServer:
-    def __init__(self, model, pad_token_id: int, eos_token_id: int | None = None, name: str = "fake-model", host: str = "127.0.0.1", port: int = 0, tokenizer=None):
+    def __init__(
+        self,
+        model,
+        pad_token_id: int,
+        eos_token_id: int | None = None,
+        name: str = "fake-model",
+        host: str = "127.0.0.1",
+        port: int = 0,
+        tokenizer=None,
+    ):
         self.local = LocalModel(model, pad_token_id, eos_token_id)
         self.name, self.tokenizer = name, tokenizer  # with a tokenizer the server also answers `/tokenize`
         self.requests: list[tuple[str, dict]] = []
@@ -50,8 +58,17 @@ class FakeServer:
                         if self.path == "/generate":
                             return self._send(200, outer._sglang_generate(payload))
                         if self.path == "/tokenize" and outer.tokenizer is not None:
-                            tokens = outer.tokenizer(payload["prompt"], add_special_tokens=bool(payload.get("add_special_tokens", True)))["input_ids"]
-                            return self._send(200, {"tokens": tokens, "count": len(tokens), "max_model_len": getattr(outer.local.model.config, "max_position_embeddings", 0)})
+                            tokens = outer.tokenizer(
+                                payload["prompt"], add_special_tokens=bool(payload.get("add_special_tokens", True))
+                            )["input_ids"]
+                            return self._send(
+                                200,
+                                {
+                                    "tokens": tokens,
+                                    "count": len(tokens),
+                                    "max_model_len": getattr(outer.local.model.config, "max_position_embeddings", 0),
+                                },
+                            )
                         if self.path in ("/update_weights_from_disk", "/load_lora_adapter"):
                             return self._send(200, {"success": True, "message": "accepted by the fake server"})
                 except ValueError as error:
@@ -72,7 +89,7 @@ class FakeServer:
         host, port = self._httpd.server_address[:2]
         return f"http://{host}:{port}"
 
-    def start(self) -> "FakeServer":
+    def start(self) -> FakeServer:
         self._thread.start()
         return self
 
@@ -109,18 +126,37 @@ class FakeServer:
                 entries = [None]
                 for i in range(1, len(ids)):
                     order = torch.argsort(logp[i], descending=True)
-                    entry = {str(int(t)): {"logprob": float(logp[i, t]), "rank": rank + 1, "decoded_token": ""} for rank, t in enumerate(order[:k])}
+                    entry = {
+                        str(int(t)): {"logprob": float(logp[i, t]), "rank": rank + 1, "decoded_token": ""}
+                        for rank, t in enumerate(order[:k])
+                    }
                     if str(ids[i]) not in entry:
-                        entry[str(ids[i])] = {"logprob": float(logp[i, ids[i]]), "rank": int((order == ids[i]).nonzero()[0, 0]) + 1, "decoded_token": ""}
+                        entry[str(ids[i])] = {
+                            "logprob": float(logp[i, ids[i]]),
+                            "rank": int((order == ids[i]).nonzero()[0, 0]) + 1,
+                            "decoded_token": "",
+                        }
                     entries.append(entry)
                 choice["prompt_logprobs"] = entries
-            rollout = self.local.sample([ids], max_new_tokens=int(payload.get("max_tokens") or 16), temperature=float(payload.get("temperature") or 1.0), top_p=float(payload.get("top_p") or 1.0), top_k=int(payload.get("top_k") or 0), stop_token_ids=payload.get("stop_token_ids"))
+            rollout = self.local.sample(
+                [ids],
+                max_new_tokens=int(payload.get("max_tokens") or 16),
+                temperature=float(payload.get("temperature") or 1.0),
+                top_p=float(payload.get("top_p") or 1.0),
+                top_k=int(payload.get("top_k") or 0),
+                stop_token_ids=payload.get("stop_token_ids"),
+            )
             if payload.get("return_token_ids"):
                 choice["token_ids"] = rollout.completion_ids[0]
                 choice["prompt_token_ids"] = ids
             if payload.get("logprobs") is not None:
                 tokens = [f"token_id:{t}" for t in rollout.completion_ids[0]]
-                choice["logprobs"] = {"tokens": tokens, "token_logprobs": rollout.logprobs[0], "top_logprobs": [{tok: lp} for tok, lp in zip(tokens, rollout.logprobs[0])], "text_offset": [0] * len(tokens)}
+                choice["logprobs"] = {
+                    "tokens": tokens,
+                    "token_logprobs": rollout.logprobs[0],
+                    "top_logprobs": [{tok: lp} for tok, lp in zip(tokens, rollout.logprobs[0], strict=True)],
+                    "text_offset": [0] * len(tokens),
+                }
             choices.append(choice)
         return {"id": "cmpl-fake", "object": "text_completion", "model": self.name, "choices": choices}
 
@@ -135,31 +171,50 @@ class FakeServer:
         if rows is not None and max_new != 0:
             raise ValueError("token_ids_logprob_rows requires max_new_tokens=0.")
         answers = []
-        for ids in (input_ids if batch else [input_ids]):
-            meta = {"id": "fake", "finish_reason": {"type": "length"}, "prompt_tokens": len(ids), "completion_tokens": 0}
+        for ids in input_ids if batch else [input_ids]:
+            meta = {
+                "id": "fake",
+                "finish_reason": {"type": "length"},
+                "prompt_tokens": len(ids),
+                "completion_tokens": 0,
+            }
             output_ids: list[int] = []
             if max_new > 0:
-                rollout = self.local.sample([ids], max_new_tokens=max_new, temperature=float(params.get("temperature", 1.0)), top_p=float(params.get("top_p", 1.0)), top_k=int(params.get("top_k", 0) or 0), stop_token_ids=params.get("stop_token_ids"))
+                rollout = self.local.sample(
+                    [ids],
+                    max_new_tokens=max_new,
+                    temperature=float(params.get("temperature", 1.0)),
+                    top_p=float(params.get("top_p", 1.0)),
+                    top_k=int(params.get("top_k", 0) or 0),
+                    stop_token_ids=params.get("stop_token_ids"),
+                )
                 output_ids = rollout.completion_ids[0]
                 meta["completion_tokens"] = len(output_ids)
                 if payload.get("return_logprob"):
-                    meta["output_token_logprobs"] = [[lp, t, None] for lp, t in zip(rollout.logprobs[0], output_ids)]
+                    meta["output_token_logprobs"] = [
+                        [lp, t, None] for lp, t in zip(rollout.logprobs[0], output_ids, strict=True)
+                    ]
             start = payload.get("logprob_start_len", -1)
             start = -1 if start is None else int(start)
             if payload.get("return_logprob") and start >= 0:
                 logp = self._position_logprobs(ids)
                 scored = list(range(start, len(ids)))
-                meta["input_token_logprobs"] = [[None if i == start else float(logp[i, ids[i]]), ids[i], None] for i in scored]
+                meta["input_token_logprobs"] = [
+                    [None if i == start else float(logp[i, ids[i]]), ids[i], None] for i in scored
+                ]
                 k = int(payload.get("top_logprobs_num") or 0)
                 if k:
                     tops = [None]
                     for i in scored[1:]:
                         values, tokens = torch.topk(logp[i], k)
-                        tops.append([[float(v), int(t), None] for v, t in zip(values, tokens)])
+                        tops.append([[float(v), int(t), None] for v, t in zip(values, tokens, strict=True)])
                     meta["input_top_logprobs"] = tops
                 if rows is not None:
                     if len(rows) != len(ids) - start - 1:
                         raise ValueError(f"token_ids_logprob_rows needs {len(ids) - start - 1} lists, got {len(rows)}.")
-                    meta["input_token_ids_logprobs"] = [None] + [[[float(logp[i, t]), int(t), None] for t in row] if row else None for i, row in zip(scored[1:], rows)]
+                    meta["input_token_ids_logprobs"] = [None] + [
+                        [[float(logp[i, t]), int(t), None] for t in row] if row else None
+                        for i, row in zip(scored[1:], rows, strict=True)
+                    ]
             answers.append({"text": "", "output_ids": output_ids, "meta_info": meta})
         return answers if batch else answers[0]

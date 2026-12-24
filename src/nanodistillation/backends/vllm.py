@@ -23,7 +23,14 @@ from .protocols import Rollouts
 class VLLMServer:
     capabilities = frozenset({"sample", "score", "top_k", "rollout_logprobs"})
 
-    def __init__(self, base_url: str, model: str | None = None, timeout: float = 240.0, api_key: str | None = None, max_concurrent_requests: int = 8):
+    def __init__(
+        self,
+        base_url: str,
+        model: str | None = None,
+        timeout: float = 240.0,
+        api_key: str | None = None,
+        max_concurrent_requests: int = 8,
+    ):
         self.base_url = base_url.rstrip("/")
         self._model = model
         self.timeout = timeout
@@ -42,7 +49,9 @@ class VLLMServer:
         payload = {"model": self.model, "prompt": text, "add_special_tokens": False}
         return [int(t) for t in post_json(f"{self.base_url}/tokenize", payload, self.timeout, self.headers)["tokens"]]
 
-    def sample(self, prompt_ids, *, max_new_tokens=128, temperature=1.0, top_p=1.0, top_k=0, stop_token_ids=None) -> Rollouts:
+    def sample(
+        self, prompt_ids, *, max_new_tokens=128, temperature=1.0, top_p=1.0, top_k=0, stop_token_ids=None
+    ) -> Rollouts:
         def send(prompt):
             payload = {
                 "model": self.model,
@@ -68,19 +77,31 @@ class VLLMServer:
             completions.append(list(choice["token_ids"]))
             reported = (choice.get("logprobs") or {}).get("token_logprobs")
             logprobs.append(None if reported is None else [float("nan") if v is None else float(v) for v in reported])
-        return Rollouts([list(p) for p in prompt_ids], completions, None if any(lp is None for lp in logprobs) else logprobs)
+        return Rollouts(
+            [list(p) for p in prompt_ids], completions, None if any(lp is None for lp in logprobs) else logprobs
+        )
 
-    def score(self, prompt_ids, completion_ids, *, top_k=0, candidate_ids=None, dense=False, temperature=1.0) -> TeacherSignal:
+    def score(
+        self, prompt_ids, completion_ids, *, top_k=0, candidate_ids=None, dense=False, temperature=1.0
+    ) -> TeacherSignal:
         if dense:
             raise NotImplementedError("a vLLM server returns top-k log-probabilities, not full logits")
         if candidate_ids is not None:
-            raise NotImplementedError("vLLM cannot score caller-named tokens at prompt positions; use SGLangServer or a local teacher")
+            raise NotImplementedError(
+                "vLLM cannot score caller-named tokens at prompt positions; use SGLangServer or a local teacher"
+            )
         k = max(int(top_k), 1)
-        sequences = [list(p) + list(c) for p, c in zip(prompt_ids, completion_ids)]
-        payload = {"model": self.model, "prompt": sequences, "max_tokens": 1, "temperature": temperature, "prompt_logprobs": k}
+        sequences = [list(p) + list(c) for p, c in zip(prompt_ids, completion_ids, strict=True)]
+        payload = {
+            "model": self.model,
+            "prompt": sequences,
+            "max_tokens": 1,
+            "temperature": temperature,
+            "prompt_logprobs": k,
+        }
         choices = post_json(f"{self.base_url}/v1/completions", payload, self.timeout, self.headers)["choices"]
         ids, lps, actual = [], [], []
-        for choice, sequence, prompt in zip(choices, sequences, prompt_ids):
+        for choice, sequence, prompt in zip(choices, sequences, prompt_ids, strict=True):
             seq_ids, seq_lps, seq_actual = [], [], []
             reported = choice["prompt_logprobs"]
             for position in range(len(prompt), len(sequence)):

@@ -17,6 +17,7 @@ and `cuda` run only that build and raise an error when it cannot be had.
 
 ```python
 import nanodistillation.kernels as kernels
+
 kernels.status()
 # {'mode': 'auto', 'cpu': 'c', 'cpu_reason': 'compiled with the system compiler',
 #  'cuda': 'torch', 'cuda_reason': 'PyTorch sees no CUDA device', 'threads': 2, 'cache': '~/.cache/nanodistillation'}

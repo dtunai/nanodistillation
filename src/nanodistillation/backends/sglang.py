@@ -35,7 +35,14 @@ def _value(entry):
 class SGLangServer:
     capabilities = frozenset({"sample", "score", "top_k", "candidates", "rollout_logprobs"})
 
-    def __init__(self, base_url: str, timeout: float = 240.0, api_key: str | None = None, max_concurrent_requests: int = 8, lora_path: str | None = None):
+    def __init__(
+        self,
+        base_url: str,
+        timeout: float = 240.0,
+        api_key: str | None = None,
+        max_concurrent_requests: int = 8,
+        lora_path: str | None = None,
+    ):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -51,7 +58,9 @@ class SGLangServer:
         with ThreadPoolExecutor(max_workers=max(1, min(self.max_concurrent_requests, len(items)))) as pool:
             return list(pool.map(function, items))
 
-    def sample(self, prompt_ids, *, max_new_tokens=128, temperature=1.0, top_p=1.0, top_k=0, stop_token_ids=None) -> Rollouts:
+    def sample(
+        self, prompt_ids, *, max_new_tokens=128, temperature=1.0, top_p=1.0, top_k=0, stop_token_ids=None
+    ) -> Rollouts:
         params = {"max_new_tokens": max_new_tokens, "temperature": temperature, "top_p": top_p}
         if top_k:
             params["top_k"] = top_k
@@ -64,12 +73,16 @@ class SGLangServer:
         answers = self._map(send, list(prompt_ids))
         completions = [list(a["output_ids"]) for a in answers]
         logprobs = []
-        for answer, completion in zip(answers, completions):
+        for answer, completion in zip(answers, completions, strict=True):
             reported = (answer.get("meta_info") or {}).get("output_token_logprobs")
             logprobs.append(None if reported is None else [_value(e) for e in reported][: len(completion)])
-        return Rollouts([list(p) for p in prompt_ids], completions, None if any(lp is None for lp in logprobs) else logprobs)
+        return Rollouts(
+            [list(p) for p in prompt_ids], completions, None if any(lp is None for lp in logprobs) else logprobs
+        )
 
-    def score(self, prompt_ids, completion_ids, *, top_k=0, candidate_ids=None, dense=False, temperature=1.0) -> TeacherSignal:
+    def score(
+        self, prompt_ids, completion_ids, *, top_k=0, candidate_ids=None, dense=False, temperature=1.0
+    ) -> TeacherSignal:
         if dense:
             raise NotImplementedError("an SGLang server returns log-probabilities of chosen tokens, not full logits")
         if temperature != 1.0:
@@ -107,12 +120,24 @@ class SGLangServer:
 
     def tokenize(self, text: str) -> list[int]:
         """The server's token ids for a text, without added special tokens: SGLang's native `/tokenize`."""
-        return [int(t) for t in post_json(f"{self.base_url}/tokenize", {"prompt": text, "add_special_tokens": False}, self.timeout, self.headers)["tokens"]]
+        return [
+            int(t)
+            for t in post_json(
+                f"{self.base_url}/tokenize", {"prompt": text, "add_special_tokens": False}, self.timeout, self.headers
+            )["tokens"]
+        ]
 
     def update_weights_from_disk(self, model_path: str, **extra) -> dict:
         """Ask the server to reload weights of the same architecture from a path it can read. Fields as in SGLang's
         `UpdateWeightFromDiskReqInput`. The server must be started with an admin key if it requires one."""
-        return post_json(f"{self.base_url}/update_weights_from_disk", {"model_path": model_path, **extra}, self.timeout, self.headers)
+        return post_json(
+            f"{self.base_url}/update_weights_from_disk", {"model_path": model_path, **extra}, self.timeout, self.headers
+        )
 
     def load_lora_adapter(self, lora_name: str, lora_path: str) -> dict:
-        return post_json(f"{self.base_url}/load_lora_adapter", {"lora_name": lora_name, "lora_path": lora_path}, self.timeout, self.headers)
+        return post_json(
+            f"{self.base_url}/load_lora_adapter",
+            {"lora_name": lora_name, "lora_path": lora_path},
+            self.timeout,
+            self.headers,
+        )

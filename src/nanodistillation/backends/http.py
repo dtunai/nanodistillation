@@ -1,5 +1,4 @@
-"""JSON over HTTP for the served backends, with the standard library only.
-"""
+"""JSON over HTTP for the served backends, with the standard library only."""
 
 from __future__ import annotations
 
@@ -18,7 +17,9 @@ def post_json(url: str, payload: dict, timeout: float = 240.0, headers: dict | N
     an answer with an error status is not."""
     data = json.dumps(payload).encode()
     for attempt in range(retries + 1):
-        request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", **(headers or {})}, method="POST")
+        request = urllib.request.Request(
+            url, data=data, headers={"Content-Type": "application/json", **(headers or {})}, method="POST"
+        )
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read().decode())
@@ -27,7 +28,7 @@ def post_json(url: str, payload: dict, timeout: float = 240.0, headers: dict | N
         except (urllib.error.URLError, ConnectionError) as error:
             if attempt == retries:
                 raise ServerError(f"{url} could not be reached: {getattr(error, 'reason', error)}") from error
-            time.sleep(0.2 * (2 ** attempt))
+            time.sleep(0.2 * (2**attempt))
 
 
 def get_json(url: str, timeout: float = 30.0, headers: dict | None = None):

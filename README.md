@@ -54,7 +54,9 @@ One step, by hand:
 import nanodistillation as nd
 from nanodistillation.backends import LocalModel, VLLMServer, SGLangServer
 
-teacher = SGLangServer("http://localhost:30000")          # or VLLMServer("http://localhost:8001"), or LocalModel(model, pad_id, eos_id)
+teacher = SGLangServer(
+    "http://localhost:30000"
+)  # or VLLMServer("http://localhost:8001"), or LocalModel(model, pad_id, eos_id)
 rows = [{"prompt": [{"role": "user", "content": "What is 17 * 23?"}]}]
 
 loss, metrics = nd.distill_step(student, tokenizer, rows, nd.get("opd"), teacher=teacher, max_completion_length=256)
@@ -66,7 +68,9 @@ With a `transformers.Trainer`:
 ```python
 from nanodistillation import NanoDistillationTrainer
 
-trainer = NanoDistillationTrainer(student, training_args, dataset, tokenizer, "sdft")   # the student teaches itself; dataset has prompt and privileged_context
+trainer = NanoDistillationTrainer(
+    student, training_args, dataset, tokenizer, "sdft"
+)  # the student teaches itself; dataset has prompt and privileged_context
 trainer.train()
 ```
 
@@ -79,12 +83,16 @@ A chat model with a thinking switch, more than one end token, and a teacher on a
 ```python
 from nanodistillation.backends import check_tokenizer
 
-check_tokenizer(teacher, tokenizer)                       # the server's /tokenize against the student's tokenizer; ValueError if they differ
+check_tokenizer(teacher, tokenizer)  # the server's /tokenize against the student's tokenizer; ValueError if they differ
 loss, metrics = nd.distill_step(
-    student, tokenizer, rows, nd.get("opd"), teacher=teacher,
-    chat_template_kwargs={"reasoning_effort": "low"},     # arguments of the chat template, for the student's prompt
-    teacher_chat_template_kwargs=None,                    # None: the teacher's prompt gets the same; a dict: its own
-    stop_token_ids=None,                                  # None: the tokenizer's end token and those of student.generation_config
+    student,
+    tokenizer,
+    rows,
+    nd.get("opd"),
+    teacher=teacher,
+    chat_template_kwargs={"reasoning_effort": "low"},  # arguments of the chat template, for the student's prompt
+    teacher_chat_template_kwargs=None,  # None: the teacher's prompt gets the same; a dict: its own
+    stop_token_ids=None,  # None: the tokenizer's end token and those of student.generation_config
 )
 ```
 
@@ -98,11 +106,17 @@ A new method is one function:
 ```python
 from nanodistillation import Method, Objective, PrivilegedContext, register
 
+
 @register("my_method")
 def my_method(top_k: int = 20):
-    return Method(name="my_method", teacher="self", self_teacher="ema", view=PrivilegedContext(),
-                  objective=Objective(mode="teacher_topk", alpha=0.5, top_k=top_k),
-                  reference="where the idea comes from")
+    return Method(
+        name="my_method",
+        teacher="self",
+        self_teacher="ema",
+        view=PrivilegedContext(),
+        objective=Objective(mode="teacher_topk", alpha=0.5, top_k=top_k),
+        reference="where the idea comes from",
+    )
 ```
 
 TRL's own trainers can draw their samples through this library, which is how they can use SGLang:
@@ -111,15 +125,21 @@ TRL's own trainers can draw their samples through this library, which is how the
 from trl import GRPOTrainer
 from nanodistillation.integrations.trl import rollout_func
 
-trainer = GRPOTrainer(model=model, reward_funcs=reward, args=config, train_dataset=data,
-                      rollout_func=rollout_func(SGLangServer("http://localhost:30000")))
+trainer = GRPOTrainer(
+    model=model,
+    reward_funcs=reward,
+    args=config,
+    train_dataset=data,
+    rollout_func=rollout_func(SGLangServer("http://localhost:30000")),
+)
 ```
 
 ## Methods
 
 ```python
 import nanodistillation as nd
-nd.available()   # ['gkd', 'iw_opd', 'mopd', 'opd', 'opd_student_topk', 'opd_topk', 'opsd', 'sdft', 'sdft_paper', 'sdpo', 'sdpo_paper']
+
+nd.available()  # ['gkd', 'iw_opd', 'mopd', 'opd', 'opd_student_topk', 'opd_topk', 'opsd', 'sdft', 'sdft_paper', 'sdpo', 'sdpo_paper']
 ```
 
 | Recipe | Teacher | Objective |
@@ -177,6 +197,8 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/python -m pytest -q
 .venv/bin/python examples/try_on_cpu.py
 ```
+
+[CONTRIBUTING.md](https://github.com/dtunai/nanodistillation/blob/main/CONTRIBUTING.md) says where a new method, loss, backend or kernel goes, and how to lint and format.
 
 Written against torch 2.16.0, transformers 5.27.1 and trl 1.20.0. Every push and pull request runs the tests on
 Python 3.11, 3.12 and 3.13 and builds the package.

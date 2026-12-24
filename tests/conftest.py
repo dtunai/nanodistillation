@@ -14,7 +14,16 @@ def make_model(seed: int = 0, vocab: int = VOCAB):
     from transformers import GPT2Config, GPT2LMHeadModel
 
     torch.manual_seed(seed)
-    config = GPT2Config(vocab_size=vocab, n_positions=96, n_embd=32, n_layer=2, n_head=2, bos_token_id=2, eos_token_id=EOS, pad_token_id=PAD)
+    config = GPT2Config(
+        vocab_size=vocab,
+        n_positions=96,
+        n_embd=32,
+        n_layer=2,
+        n_head=2,
+        bos_token_id=2,
+        eos_token_id=EOS,
+        pad_token_id=PAD,
+    )
     return GPT2LMHeadModel(config)
 
 

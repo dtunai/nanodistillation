@@ -1,10 +1,9 @@
-"""`Method`, and the registry that recipes add themselves to.
-"""
+"""`Method`, and the registry that recipes add themselves to."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Callable
 
 from ..objectives import Objective
 from ..teachers.views import SameContext
@@ -33,7 +32,7 @@ class Method:
         if self.teacher == "self" and self.self_teacher not in {"base", "live", "ema"}:
             raise ValueError("a self-teaching method names its weights: base, live or ema")
 
-    def with_objective(self, **changes) -> "Method":
+    def with_objective(self, **changes) -> Method:
         return replace(self, objective=replace(self.objective, **changes))
 
 
@@ -56,3 +55,8 @@ def get(name: str, **options) -> Method:
 
 def available() -> list[str]:
     return sorted(_REGISTRY)
+
+
+def unregister(name: str) -> None:
+    """Take a recipe out of the registry, for example one a test or a notebook added."""
+    _REGISTRY.pop(name, None)

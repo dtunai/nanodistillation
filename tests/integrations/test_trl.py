@@ -8,8 +8,8 @@ import torch
 import nanodistillation as nd
 from conftest import EOS, PAD
 from nanodistillation.backends import SGLangServer
-from nanodistillation.testing import FakeServer
 from nanodistillation.integrations.trl import rollout_func, trl_equivalent
+from nanodistillation.testing import FakeServer
 
 trl = pytest.importorskip("trl")
 
@@ -19,7 +19,9 @@ def load(path):
     return getattr(importlib.import_module(module), name)
 
 
-@pytest.mark.parametrize("name", ["gkd", "mopd", "opd_topk", "iw_opd", "sdft", "sdpo", "opd", "sdft_paper", "sdpo_paper"])
+@pytest.mark.parametrize(
+    "name", ["gkd", "mopd", "opd_topk", "iw_opd", "sdft", "sdpo", "opd", "sdft_paper", "sdpo_paper"]
+)
 def test_the_named_trl_trainer_exists_and_takes_these_settings(name, tmp_path):
     import dataclasses
 
@@ -55,8 +57,27 @@ def test_a_trl_trainer_can_sample_through_this_library(student, tokenizer, tmp_p
         return [float(len(c.split())) for c in completions]
 
     with FakeServer(student, PAD, EOS) as server:
-        config = GRPOConfig(output_dir=str(tmp_path), max_steps=1, per_device_train_batch_size=4, num_generations=2, max_completion_length=4, learning_rate=1e-4, report_to=[], save_strategy="no", use_cpu=True, disable_tqdm=True, logging_steps=1)
-        trainer = GRPOTrainer(model=student, reward_funcs=reward_length, args=config, train_dataset=data, processing_class=tokenizer, rollout_func=rollout_func(SGLangServer(server.base_url)))
+        config = GRPOConfig(
+            output_dir=str(tmp_path),
+            max_steps=1,
+            per_device_train_batch_size=4,
+            num_generations=2,
+            max_completion_length=4,
+            learning_rate=1e-4,
+            report_to=[],
+            save_strategy="no",
+            use_cpu=True,
+            disable_tqdm=True,
+            logging_steps=1,
+        )
+        trainer = GRPOTrainer(
+            model=student,
+            reward_funcs=reward_length,
+            args=config,
+            train_dataset=data,
+            processing_class=tokenizer,
+            rollout_func=rollout_func(SGLangServer(server.base_url)),
+        )
         trainer.train()
         assert trainer.state.global_step == 1
         assert any(path == "/generate" for path, _ in server.requests)

@@ -41,9 +41,11 @@ class TeacherSignal:
     def is_dense(self) -> bool:
         return self.logits is not None
 
-    def to(self, device) -> "TeacherSignal":
+    def to(self, device) -> TeacherSignal:
         move = lambda t: None if t is None else t.to(device)
-        return TeacherSignal(move(self.actual_logprobs), move(self.mask), move(self.token_ids), move(self.logprobs), move(self.logits))
+        return TeacherSignal(
+            move(self.actual_logprobs), move(self.mask), move(self.token_ids), move(self.logprobs), move(self.logits)
+        )
 
     def logprobs_at(self, token_ids: torch.Tensor, temperature: float = 1.0) -> torch.Tensor:
         """Teacher log-probabilities of arbitrary tokens `[B, T, K']`. Exact when dense, and then at `temperature`;
@@ -54,11 +56,22 @@ class TeacherSignal:
             raise ValueError("this signal holds only the realized token's log-probability")
         match = token_ids.unsqueeze(-1) == self.token_ids.unsqueeze(-2)  # [B, T, K', K]
         found = match.any(-1)
-        picked = torch.where(match, self.logprobs.unsqueeze(-2), torch.full_like(self.logprobs.unsqueeze(-2), -math.inf)).max(-1).values
+        picked = (
+            torch.where(match, self.logprobs.unsqueeze(-2), torch.full_like(self.logprobs.unsqueeze(-2), -math.inf))
+            .max(-1)
+            .values
+        )
         return torch.where(found, picked, torch.full_like(picked, -math.inf))
 
     @classmethod
-    def from_logits(cls, logits: torch.Tensor, completion_ids: torch.Tensor, mask: torch.Tensor, keep_logits: bool = True, top_k: int | None = None) -> "TeacherSignal":
+    def from_logits(
+        cls,
+        logits: torch.Tensor,
+        completion_ids: torch.Tensor,
+        mask: torch.Tensor,
+        keep_logits: bool = True,
+        top_k: int | None = None,
+    ) -> TeacherSignal:
         """Build a signal from a local teacher's logits at the completion positions."""
         actual = kernels.selected_logprob(logits, completion_ids.clamp_min(0).unsqueeze(-1)).squeeze(-1)
         actual = torch.where(mask, actual, torch.full_like(actual, -math.inf))
@@ -66,10 +79,18 @@ class TeacherSignal:
         if top_k:  # on the logits, which order as the log-probabilities do
             ids = torch.topk(logits, k=min(top_k, logits.shape[-1]), dim=-1).indices
             lps = kernels.selected_logprob(logits, ids)
-        return cls(actual_logprobs=actual, mask=mask, token_ids=ids, logprobs=lps, logits=logits if keep_logits else None)
+        return cls(
+            actual_logprobs=actual, mask=mask, token_ids=ids, logprobs=lps, logits=logits if keep_logits else None
+        )
 
     @classmethod
-    def from_lists(cls, token_ids: list[list[list[int]]], logprobs: list[list[list[float]]], actual_logprobs: list[list[float]], device=None) -> "TeacherSignal":
+    def from_lists(
+        cls,
+        token_ids: list[list[list[int]]],
+        logprobs: list[list[list[float]]],
+        actual_logprobs: list[list[float]],
+        device=None,
+    ) -> TeacherSignal:
         """Build a signal from what a server returned: per sequence, per completion position, a list of candidate
         token ids with their log-probabilities, and the log-probability of the realized token."""
         B = len(actual_logprobs)
@@ -84,7 +105,7 @@ class TeacherSignal:
                 mask[b, t] = True
                 actual[b, t] = -math.inf if value is None or (isinstance(value, float) and math.isnan(value)) else value
                 cand_ids, cand_lps = token_ids[b][t], logprobs[b][t]
-                for k, (tid, lp) in enumerate(zip(cand_ids, cand_lps)):
+                for k, (tid, lp) in enumerate(zip(cand_ids, cand_lps, strict=True)):
                     ids[b, t, k] = tid
                     lps[b, t, k] = -math.inf if lp is None or (isinstance(lp, float) and math.isnan(lp)) else lp
         signal = cls(actual_logprobs=actual, mask=mask, token_ids=ids if K else None, logprobs=lps if K else None)
