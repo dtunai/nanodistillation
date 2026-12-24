@@ -276,3 +276,7 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 ```
 
 Written against torch 2.16.0, transformers 5.27.1 and trl 1.20.0.
+
+## Licence
+
+Apache-2.0. See [LICENSE](LICENSE).
