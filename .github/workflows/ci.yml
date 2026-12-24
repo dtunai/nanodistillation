@@ -37,8 +37,12 @@ jobs:
           python -m pip install -e ".[dev]"
       - name: Versions
         run: python -c "import nanodistillation, torch, transformers, trl; print('nanodistillation', nanodistillation.__version__, '| torch', torch.__version__, '| transformers', transformers.__version__, '| trl', trl.__version__)"
-      - name: Tests
+      - name: Which kernels this runner has
+        run: python -c "import nanodistillation.kernels as k; print(k.status())"
+      - name: Tests, with the C kernels
         run: python -m pytest -q
+      - name: Tests, with the kernels off
+        run: NANODISTILLATION_KERNELS=off python -m pytest -q
 
   build:
     name: Build the package

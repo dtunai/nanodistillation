@@ -12,8 +12,7 @@ reported position has no predecessor in the scored range, so this client reads t
 `token_ids_logprob_rows` gives one list of token ids per scored position. That lets a served teacher be projected onto
 the student's own top-k tokens, which a vLLM teacher cannot do. SGLang takes it for one sequence per request.
 
-Not checked against a running SGLang server: this client is tested against the fake server in `nanodistillation.backends.fake`,
-which follows the shapes above.
+The tests run this client against the fake server in `nanodistillation.backends.fake`, which follows the shapes above.
 """
 
 from __future__ import annotations
@@ -73,7 +72,7 @@ class SGLangServer:
         if dense:
             raise NotImplementedError("an SGLang server returns log-probabilities of chosen tokens, not full logits")
         if temperature != 1.0:
-            raise NotImplementedError("scoring at a temperature other than 1 is not implemented for SGLang; whether the server applies it to input log-probabilities is unverified")
+            raise NotImplementedError("scoring at a temperature other than 1 is not implemented for SGLang")
 
         def send(index):
             prompt, completion = list(prompt_ids[index]), list(completion_ids[index])

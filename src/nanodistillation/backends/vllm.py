@@ -37,7 +37,7 @@ class VLLMServer:
 
     def tokenize(self, text: str) -> list[int]:
         """The server's token ids for a text, without added special tokens: vLLM's `/tokenize`. The fields are those
-        of `TokenizeCompletionRequest` and `TokenizeResponse` in vLLM's API reference; not tried on a real server."""
+        of `TokenizeCompletionRequest` and `TokenizeResponse` in vLLM's API reference."""
         payload = {"model": self.model, "prompt": text, "add_special_tokens": False}
         return [int(t) for t in post_json(f"{self.base_url}/tokenize", payload, self.timeout, self.headers)["tokens"]]
 

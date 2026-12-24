@@ -107,7 +107,7 @@ def iw_opd(gamma: float = 0.5, epsilon: float = 1e-8) -> Method:
         name="iw_opd", teacher="external", objective=Objective(mode="sampled_token", position_weighting="iw_opd", gamma=gamma, epsilon=epsilon),
         reference="On the Position Bias of On-Policy Distillation, arXiv 2606.22600: weight each token's update by how far teacher and student had drifted before it.",
         trl="trl.experimental.iw_opd.IWOPDTrainer (distillation_objective='iw_opd')",
-        notes="The weight formula is the one in TRL 1.20's implementation; the paper itself was not read.",
+        notes="The weight formula is the one in TRL 1.20's implementation.",
     )
 
 

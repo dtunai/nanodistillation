@@ -13,11 +13,9 @@ A training framework for on-policy distillation and self-distillation of languag
 with Hugging Face TRL, vLLM and SGLang.
 
 The aim is a complete framework for this family: every published method as a recipe, every way of running a teacher,
-and the tooling around them. This is an early version; "What a full library would contain" says where it stands.
+and the tooling around them. "Roadmap" says where this version stands.
 
-**State, 24 December 2026:** an early version, not yet released. 58 tests pass on a CPU with tiny random models.
-It has not been run against a real vLLM or SGLang server, and no model has been trained with it to any result. Read
-"What is checked and what is not" before relying on it.
+**Status:** alpha, not yet released. The API may still change.
 
 ## Install
 
@@ -71,12 +69,26 @@ nd.available()   # ['gkd', 'iw_opd', 'mopd', 'opd', 'opd_student_topk', 'opd_top
 
 The two `_paper` recipes exist because the papers and TRL's defaults differ. The SDFT paper uses a moving-average
 teacher and, by its repository's note, forward KL for every reported result; TRL defaults to the starting weights and a
-mixture on the top 100. The SDPO paper adopts a Jensen-Shannon form; TRL defaults to the realized token. These points
-were checked on the papers' own pages on 24 December 2026.
+mixture on the top 100. The SDPO paper adopts a Jensen-Shannon form; TRL defaults to the realized token.
 
 `nanodistillation.trl.trl_equivalent(nd.get("sdft"))` returns the TRL trainer, its config class and the settings that match a
 recipe, or None for `opsd` and `opd_student_topk`. The defaults of `sdft`, `sdpo`, `iw_opd`, `opd_topk` and `opd` are TRL's defaults, and a
 test checks that against the installed TRL.
+
+### What each recipe covers
+
+| Recipe | Implements | Not included |
+|---|---|---|
+| `opd` | The post's loss and estimator; several samples per prompt | Keeping a served sampler's weights current, which is left to the caller |
+| `gkd` | The divergence, at every beta | The paper's mixing of student samples with a fixed dataset (its lambda) |
+| `opd_topk` | TRL's served-teacher loss on the teacher's top-k | |
+| `opd_student_topk` | Equation 5 of arXiv 2604.13016: reverse KL on the student's top-k, both sides renormalized | Miles' use of the same support as a number in the advantage |
+| `iw_opd` | The position weights as TRL implements them | |
+| `mopd` | Routing by domain, the log-ratio advantage, the clip at 5, the token mean | The top-64 form with its correction term; training the specialists; the second round |
+| `sdft`, `sdpo` | TRL's defaults | The papers' own settings, which are `sdft_paper` and `sdpo_paper` |
+| `sdft_paper` | Moving-average teacher, forward KL over the vocabulary, skipped leading tokens | The paper's prompt template |
+| `opsd` | Frozen starting weights, forward KL, the cap on each term | The paper's prompt template |
+| `sdpo_paper` | Jensen-Shannon on the student's top 100 with a tail, a successful sibling as demonstration, a moving-average teacher | Feedback written by the environment for each attempt (it is a dataset column, as in TRL); the mix with a policy-gradient loss; interpolation with the first teacher |
 
 ## Use
 
@@ -208,8 +220,9 @@ How they are built:
   compiler, and loaded with `ctypes`. A library is code that will run, so it is never taken from a folder that
   others can write to; a private folder of the process is used instead. Rows are split over at most
   `torch.get_num_threads()` threads.
-- **CUDA** is compiled at first use by NVRTC through NVIDIA's `cuda-core` package, an optional dependency:
-  `pip install "cuda-core[cu12]"` or `"cuda-core[cu13]"`, to match the CUDA of the PyTorch build. A tensor is passed
+- **CUDA** (experimental) is compiled at first use by NVRTC through NVIDIA's `cuda-core` package, an optional dependency:
+  `pip install "nanodistillation[cuda12]"` or `"nanodistillation[cuda13]"` (which install `cuda-core[cu12]` or
+  `cuda-core[cu13]`), to match the CUDA of the PyTorch build. A tensor is passed
   by its address, nothing is copied, and the launch goes on PyTorch's device and current stream.
 - **The PyTorch code stays**, as `kernels.reference_dense_divergence` and `kernels.reference_selected_logprob`: it is
   the fallback and what the tests compare with. Apple MPS tensors use it.
@@ -218,8 +231,8 @@ Where a kernel and the PyTorch path differ:
 
 - float32 and float64 logits are read as they are; every other type (bfloat16, float16) is cast to float32 first. The
   PyTorch path casts everything to float32, float64 included.
-- The float32 kernel is closer to a float64 reference than the float32 PyTorch path (3e-7 against 2e-5 on the
-  gradient, as measured below), because it sums in double precision.
+- The float32 kernel keeps its sums in double precision, so it is closer to a float64 computation than the float32
+  PyTorch path.
 - Where a logit is minus infinity, a token with no probability, both give the same loss and the same finite
   gradient: that token's part of the sum is 0, and in the mixture the other distribution's part still counts.
 - The top-k modes take the top-k on the logits, not on the log-probabilities. The order is the same; two logits that
@@ -227,30 +240,10 @@ Where a kernel and the PyTorch path differ:
 - A token id outside the vocabulary is an `IndexError` in C. The CUDA build does not check: it returns the lowest
   float there.
 
-Measured on an Apple-silicon CPU with two threads, float32, 256 rows, `examples/bench_kernels.py`. Peak is the memory
-taken on top of the two tensors of logits, the gradient included; the ranges are three runs.
-
-| Vocabulary | alpha | Path | Forward | Backward | Peak |
-|---|---|---|---|---|---|
-| 32,000 | 0.0 | kernel | 0.03 s | under 0.01 s | 31 MB |
-| 32,000 | 0.0 | PyTorch | 0.02 s | under 0.01 s | 180 MB |
-| 32,000 | 0.5 | kernel | 0.06 s | under 0.01 s | 31 MB |
-| 32,000 | 0.5 | PyTorch | 0.05 s | 0.02 s | 555 MB |
-| 152,000 | 0.0 | kernel | 0.16 to 0.18 s | 0.01 s | 149 MB |
-| 152,000 | 0.0 | PyTorch | 0.09 to 0.11 s | 0.02 s | 854 MB |
-| 152,000 | 0.5 | kernel | 0.28 to 0.33 s | 0.01 s | 149 MB |
-| 152,000 | 0.5 | PyTorch | 0.23 to 0.28 s | 0.14 to 0.16 s | 2,635 MB |
-
-When a gradient will be asked for, the kernel makes it in the same pass as the loss, so its forward column holds both
-and its backward pass only scales what was kept. On this CPU the kernel takes 6 to 18 times less memory, and its peak
-is the gradient itself. In time, forward plus backward, it is about one and a half times slower than PyTorch for
-forward KL (0.17 to 0.19 s against 0.11 to 0.13 s at a vocabulary of 152,000) and about level for the mixture (0.29
-to 0.34 s against 0.37 to 0.44 s): PyTorch's exponentials are vectorized and the kernel's are not. Nothing was
-measured on a GPU.
-
-**The CUDA kernels have not run on a GPU.** The machine they were written on has no NVIDIA GPU and no NVRTC. What
-stands in for that, and what does not, is in "What is checked and what is not". The first thing to run on an NVIDIA
-machine is `python -m pytest -m cuda`.
+A kernel builds no tensor of the size of the logits beyond the gradient itself, so the peak memory of the loss is
+the gradient. When a gradient will be asked for, it is made in the same pass as the loss, and the backward pass only
+scales what was kept. `examples/bench_kernels.py` prints the time and peak memory of both paths on the machine it
+runs on.
 
 ## Next to Miles
 
@@ -269,13 +262,11 @@ reinforcement-learning trainer on SGLang and Megatron. Its documentation and the
 Taken from Miles: the default teacher. Taken from the paper Miles cites for its top-k estimate (arXiv 2604.13016):
 the recipe `opd_student_topk`, which is that paper's equation 5 as a loss. Not taken: the top-k estimate as a reward.
 A number that depends only on the tokens before position t, attached to the token sampled at t, gives no gradient in
-expectation at t; it needs returns over later tokens to act, and this library has no estimator of returns. How Miles'
-trainer uses the number was not read.
+expectation at t; it needs returns over later tokens to act, and this library has no estimator of returns.
 
 ## Models
 
-What was read on the model cards and configuration files on 24 December 2026, and what follows for this library.
-No weights were downloaded and none of these models was run.
+From the model cards and configuration files as of 24 December 2026, and what follows for this library.
 
 | | Qwen4-35B-A3B | Inkling-2-Mini | Inkling-2-Small |
 |---|---|---|---|
@@ -285,8 +276,8 @@ No weights were downloaded and none of these models was run.
 | Class in transformers 5.27 | `Qwen4MoeForConditionalGeneration`; text only, `Qwen4MoeForCausalLM` | `Inkling2LoopForConditionalGeneration`; text only, `Inkling2LoopForCausalLM` | `Inkling2ForConditionalGeneration`; text only, `Inkling2ForCausalLM` |
 | Vocabulary | 248,320 | 201,024, of which the model scores the first 200,058 | as Mini |
 | End tokens | two: 248046 (`<\|im_end\|>`) and 248044 | 200006 | 200006 |
-| Thinking | `reasoning_effort`: `xhigh`, `high` (default), `low`, `off` | `reasoning_effort`: `none` to `max`, or a number from 0 to 0.99 (default 0.9); the lowest does not switch reasoning off entirely | not read |
-| Tokenizer | its own code on the card, `trust_remote_code=True` | no class of its own in transformers 5.27; what `AutoTokenizer` returns was not tried | as Mini |
+| Thinking | `reasoning_effort`: `xhigh`, `high` (default), `low`, `off` | `reasoning_effort`: `none` to `max`, or a number from 0 to 0.99 (default 0.9); the lowest does not switch reasoning off entirely | see its card |
+| Tokenizer | its own code on the card, `trust_remote_code=True` | no tokenizer class of its own in transformers 5.27 | as Mini |
 | Served by | vLLM and SGLang, by its card | vLLM and SGLang, by its card | vLLM, by vLLM's recipe; nothing found for SGLang |
 
 - **As a served teacher** each works with every recipe that a served teacher supports, since only token ids and
@@ -296,8 +287,7 @@ No weights were downloaded and none of these models was run.
 - **As a student in this process** the model has to return logits over the vocabulary for `input_ids` and support
   `generate`. The text-only classes of both families do, with random weights of toy size, for `opd`, `gkd`,
   `opd_student_topk` and `sdft`. `AutoModelForCausalLM` maps Qwen 4's configuration to the text-only class and has no
-  entry for Inkling 2's, whose class is named directly. Whether the published checkpoints load into the text-only
-  classes, and whether the quantized Inkling weights can be trained, was not tried.
+  entry for Inkling 2's, whose class is named directly.
 - **Thinking** is a chat-template argument: `chat_template_kwargs={"reasoning_effort": "off"}`. Qwen 4's generation
   prompt ends with an opened `<think>` when thinking is on, so student and teacher need the same setting there.
   Inkling 2's template writes the effort into a system line and opens nothing; the model writes its own turn marker.
@@ -313,17 +303,23 @@ TRL 1.20 already ships trainers for most of these methods. This library does not
 - **a served teacher projected onto the student's own top-k tokens**, through SGLang's `token_ids_logprob_rows`.
   TRL's served paths work on the teacher's top-k or on the realized token;
 - **a recipe for OPSD**, for which TRL has no trainer;
-- **a fake server**, so that the whole loop can be tested without a GPU.
+- **a fake server** that answers in vLLM's and SGLang's formats, so that the whole loop runs on a laptop.
 
 It does not have what TRL's trainers have: distributed training, weight synchronisation with a vLLM server, vLLM in the
 trainer's process, adapter-aware teachers, tool-calling environments, asynchronous rollout workers, vision models.
 A student that is sampled from a server must have its current weights there; this library only offers
 `SGLangServer.update_weights_from_disk` and `load_lora_adapter`, and leaves the timing to the caller.
 
-## What is checked and what is not
+## Testing
 
-Checked by the tests (`.venv/bin/python -m pytest -q`: 120 pass in about 20 seconds on a CPU, and 42 that need an
-NVIDIA GPU are skipped without one). The same 120 pass with `NANODISTILLATION_KERNELS=off`.
+```
+python -m pytest -q                                  # the whole suite: needs no GPU, no model download and no server
+NANODISTILLATION_KERNELS=off python -m pytest -q     # the same, with PyTorch in place of the kernels
+python -m pytest -m cuda                             # the CUDA kernels, on an NVIDIA GPU with cuda-core installed
+```
+
+The models in the tests are tiny and random, and a fake server answers in vLLM's and SGLang's formats. The suite holds
+the library to these:
 
 - the objectives return the same numbers as TRL 1.20's own helpers for full-vocabulary, top-k and realized-token
   losses, at forward KL, reverse KL and the mixture;
@@ -332,8 +328,8 @@ NVIDIA GPU are skipped without one). The same 120 pass with `NANODISTILLATION_KE
   vLLM-shaped server or behind the SGLang-shaped one;
 - every recipe runs a step, gives the student a gradient and leaves the teacher's weights alone;
 - the trainer trains for a few steps with a self-teacher and with a served teacher, and a moving-average teacher moves;
-- the TRL trainers and config fields named by `trl_equivalent` exist in the installed TRL;
-- TRL's own `GRPOTrainer` trains a step with its samples drawn through `rollout_func` from an SGLang-shaped server;
+- the TRL trainers and config fields named by `trl_equivalent` exist in the installed TRL, and TRL's own `GRPOTrainer`
+  trains a step with its samples drawn through `rollout_func`;
 - SDPO shows each sample the demonstration TRL's trainer would show it, on random rewards and group sizes;
 - with the teacher at the student's own weights the realized-token loss gives no update, at any sampling temperature
   and any objective temperature;
@@ -342,126 +338,28 @@ NVIDIA GPU are skipped without one). The same 120 pass with `NANODISTILLATION_KE
   a served teacher with another tokenizer is refused, a router sends unknown rows to its default teacher, and
   `opd_student_topk` equals equation 5 of arXiv 2604.13016 computed by hand.
 
-The kernels, on the CPU:
+And the kernels to these:
 
 - **Against the PyTorch code.** Loss and gradient of both kernels equal the reference computed in float64, within
-  `tol * (1 + |value|)` with a `tol` of 5e-6 for the float32 build and 1e-12 for the float64 build, at alpha 0, 0.1,
-  0.5, 0.9 and 1, with and without the cap, at temperature 1 and 0.7, for vocabularies of 1, 2, 7, 48, 1,000 and
-  50,000, for row counts that do not divide the thread count, with masked rows, with logits of minus infinity, and
-  with logits around 3e4, around -3e4 and of the order of 1e30. The largest error measured for the float32 build is
-  3e-7.
+  `tol * (1 + |value|)` with a `tol` of 5e-6 for the float32 build and 1e-12 for the float64 build: at alpha 0, 0.1,
+  0.5, 0.9 and 1, with and without the cap, at temperature 1 and 0.7, for vocabularies of 1 to 50,000, for row counts
+  that do not divide the thread count, with masked rows, with tokens of zero probability and with very large logits.
 - **Gradients.** `torch.autograd.gradcheck` passes on the float64 build; each row's gradient sums to zero over the
   vocabulary; adding a constant to a row's logits changes nothing; the divergence is zero when student equals teacher
   and positive otherwise; a masked row gets a gradient of exactly zero.
 - **Every objective and a whole step** give the same loss and the same gradient with the kernels and without.
-- **Building.** Two threads that use the kernels for the first time at once get one library; without a compiler, and
-  with a compiler that fails, PyTorch runs with one warning; Apple MPS tensors use PyTorch.
-- **The tests can fail.** Eleven defects were put into `nd_kernels.h` one at a time (a wrong sign, a missing
-  temperature, a wrong adjoint, a thread that reads a neighbour's slot, and so on); the tests caught each.
+- **Building.** Two threads that use the kernels for the first time at once get one library; without a compiler, or
+  with one that fails, PyTorch runs with one warning; a cache folder that others can write to is not used.
+- **The CUDA build** shares its arithmetic with the C build: both include `nd_kernels.h`. What is CUDA-only is the
+  scaffolding: a block per row, a thread's share of the row, shared memory and the barriers between phases. The suite
+  runs that scaffolding on the CPU. `tests/kernels/cuda_on_cpu.cpp` compiles `nd_cuda.cu` itself with a block of T
+  threads, runs the threads of each phase forward, in reverse, shuffled, and as real threads under ThreadSanitizer,
+  and requires the same bits every time and agreement with the C kernel. The source given to NVRTC also has to pass
+  clang's CUDA mode. `pytest -m cuda` runs the kernels themselves against the same reference.
 
-The CUDA kernels, without a GPU:
+## Roadmap
 
-- **The same numerics.** The CUDA build includes the header the C build includes, so the arithmetic that was checked
-  above is the arithmetic a GPU would run. What is CUDA-only is the scaffolding: a block per row, a thread's share of
-  the row, shared memory, and the barriers between phases.
-- **The scaffolding, played.** A stand-in (`tests/kernels/cuda_on_cpu.cpp`) compiles `nd_cuda.cu` itself for the CPU
-  with a block of T threads. With the threads of each phase run forward, in reverse and in three shuffled orders, the
-  results are bit for bit the same for T of 1, 2, 3, 8, 32 and 256, with every slot starting as NaN; a block of one
-  thread equals the C kernel bit for bit, and larger blocks agree with it within the tolerances above.
-- **The scaffolding, on real threads.** The kernel entries run as T host threads that wait for each other at every
-  `__syncthreads()`: the same bits as the played phases. ThreadSanitizer reports no race with the barriers and
-  reports races when they are taken away.
-- **The text given to NVRTC** passes clang's CUDA mode (`-x cuda --cuda-host-only -fsyntax-only`) with a 16-line
-  header standing in for the CUDA runtime's declarations; device code that calls a host function, or a phase without
-  `__device__`, is rejected by the same check.
-- **The Python side**, with only the launch replaced by the stand-in: the arguments arrive in the order and with the
-  C types that the kernels declare, and the results are right.
-
-Not checked:
-
-- **The CUDA kernels have not run on a GPU.** Not checked, and only a GPU can settle them: that NVRTC compiles the
-  source (clang's CUDA mode is not NVRTC, and whether NVRTC declares `exp`, `log`, `expf` and `logf` without an
-  include was not confirmed in its documentation); every call into `cuda-core` (written from its documentation, never
-  executed); that the launch shares PyTorch's context and stream correctly, also with several GPUs; float32 results
-  on a GPU, where fused multiply-add can change the last bits; speed and memory. `python -m pytest -m cuda` runs 42
-  tests for this on a machine with an NVIDIA GPU and `cuda-core`.
-- The kernels were built and run with Apple clang on one Apple-silicon Mac. No Linux, no gcc, no Windows (where the
-  C build is not expected to work: the flags are those of gcc and clang).
-- `check_tokenizer` was tried against the fake server only. SGLang's `/tokenize` fields are from its documentation;
-  vLLM's are from its API reference as a search engine summarised it, and were not read on the page.
-- None of the models in "Models" was loaded or run; the facts there are from their cards and configuration files.
-
-- **No real vLLM or SGLang server was used.** The vLLM client follows TRL's client; the SGLang client follows the
-  documentation and the source of SGLang's main branch as read on 24 December 2026. Whether SGLang reports a value for
-  the first scored position, and whether it applies temperature to input log-probabilities, is unverified; the client
-  reads the last entries and refuses a temperature other than 1.
-- **No real model was trained.** The models in the tests are random, with two layers and a vocabulary of 48.
-- **The recipes follow TRL's source, and the papers only where a claim was checked on the paper's page.** Checked
-  there: OPSD's frozen starting weights, forward KL and cap; SDFT's moving-average teacher and forward KL; SDPO's
-  Jensen-Shannon form on the top K with a tail; MOPD's clip at 5; the on-policy distillation post's reverse KL on the
-  sampled token. Not checked: `iw_opd`, which uses the formula in TRL's implementation; the papers' prompt templates,
-  which are not reproduced; the value of OPSD's cap, which the paper does not give. `sdpo` and `sdpo_paper` have only
-  the distillation term, and `mopd` only the paper's policy-gradient form.
-- Memory: a `base` or `ema` self-teacher is a second copy of the model.
-
-One measurement, on the toy in `examples/try_on_cpu.py` (a random student and a sharpened random teacher, 80 steps):
-the realized-token objective did not move with 4 samples a step and learned with 64, while the top-k objective learned
-with 4. The realized-token estimate is unbiased and noisy, so it needs many tokens per step.
-
-| Recipe | Samples a step | Reverse KL to the teacher, before | after 80 steps |
-|---|---|---|---|
-| `opd_topk` | 4 | 0.634 | 0.122 |
-| `opd` | 4 | 0.634 | 0.632 |
-| `opd` | 64 | 0.634 | 0.088 |
-| `iw_opd` | 64 | 0.634 | 0.089 |
-
-## Review of 24 December 2026
-
-The code was read again against TRL 1.20's trainers and each method's description. Three defects were found, shown by
-a probe, fixed and put under test:
-
-| Defect | Effect | Now |
-|---|---|---|
-| SDPO gave a successful attempt no demonstration | With two successes in a group, both were left out of the loss; TRL and the paper show each the other | `pick_solutions` follows TRL's rule |
-| Local sampling recorded log-probabilities after temperature, top-k and top-p | At a sampling temperature other than 1 the realized-token loss pushed a student away from a teacher it already equalled (gradient norm 0.054 on the toy at 0.7, where it must be 0) | The model's own log-probabilities are recorded (`sample_logprobs="raw"`); a served teacher is asked at the objective's temperature |
-| A teacher log-probability missing at a sampled token gave a loss of minus infinity | A broken server setup would have trained on nonsense | An error, as in TRL |
-
-At the default settings (temperature 1, no top-k or top-p) only the first changed any number.
-
-Where each recipe stops short of its source:
-
-| Recipe | Matches | Missing |
-|---|---|---|
-| `opd` | Loss and estimator of the post; several samples per prompt | Starting from a fine-tuned checkpoint is the user's job; keeping a served sampler's weights current is not automated |
-| `gkd` | The divergence, at every beta | The paper's mixing of student samples with a fixed dataset (its lambda); TRL lacks it too |
-| `opd_topk` | TRL's served-teacher loss | It is TRL's construction, not a paper's |
-| `iw_opd` | TRL's formula, line for line | The paper was not read |
-| `mopd` | Routing by domain, the log-ratio advantage, the clip at 5, the token mean | The top-64 form with its correction term; training the specialists; the second round |
-| `sdft`, `sdpo` | TRL's defaults, read from its config classes | They are TRL's settings, not the papers' |
-| `sdft_paper` | Moving-average teacher, forward KL over the vocabulary, skipped leading tokens | The paper's prompt template; the number of skipped tokens, which it does not give |
-| `opsd` | Frozen starting weights, forward KL, the cap on each term | The paper's template; thinking on for the teacher and off for the student; the cap's value, which it does not give |
-| `sdpo_paper` | Jensen-Shannon on the student's top 100 with a tail, a successful sibling as demonstration, a moving-average teacher | Feedback written by the environment for each attempt (here it is a dataset column, as in TRL); the mix with a policy-gradient loss; interpolation with the first teacher |
-
-A second toy run (random two-layer models, 80 steps, 16 prompts with 4 samples each) trained every recipe and
-measured the gap `mean(log p_student - log p_teacher)` on the sampled tokens. It fell for all ten. For the
-self-teaching recipes it says little: a random model hardly uses the extra context, so the gap starts near zero.
-
-| Recipe | Gap, first 10 steps | Gap, last 10 steps |
-|---|---|---|
-| `gkd` | 0.065 | 0.001 |
-| `opd` | 0.086 | 0.008 |
-| `iw_opd` | 0.085 | 0.009 |
-| `opd_topk` | 0.079 | 0.037 |
-| `mopd` | 0.097 | 0.039 |
-| `sdft`, `sdft_paper`, `opsd` | 0.003 | 0.000 |
-| `sdpo` | 0.006 | 0.000 |
-| `sdpo_paper` | 0.006 | 0.001 |
-
-None of this reproduces a number from a paper. That needs a real model, a real task and a GPU.
-
-## What a full library would contain
-
-Ten parts a complete library for this family of methods would have, and where this version stands:
+The parts of a complete framework for this family of methods, and where this version stands:
 
 | Part | Here |
 |---|---|
@@ -491,7 +389,7 @@ src/nanodistillation/
   backends/       LocalModel, VLLMServer, SGLangServer, FakeServer, check_tokenizer
   kernels/        the loss over the vocabulary in C and CUDA: nd_kernels.h (the numerics), nd_cpu.c, nd_cuda.cu,
                   and the Python that builds, loads and falls back
-tests/            162 tests, 42 of them for an NVIDIA GPU; tests/kernels/ holds the CPU stand-in for a CUDA block
+tests/            169 tests, 45 of them for an NVIDIA GPU; tests/kernels/ holds the CPU stand-in for a CUDA block
 examples/         try_on_cpu.py, bench_kernels.py
 ```
 

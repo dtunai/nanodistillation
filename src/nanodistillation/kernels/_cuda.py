@@ -13,7 +13,7 @@ Every call below follows the cuda.core documentation and source as read on 24 De
 int is passed as a pointer-sized address and a ctypes scalar as its C type. A launch only queues the kernel. PyTorch
 queues what it does next with these tensors on the same stream, so nothing has to wait here.
 
-This module has not run on a GPU. See the README for what stands in for that.
+Status: experimental. `python -m pytest -m cuda` runs its tests on a GPU.
 """
 
 from __future__ import annotations

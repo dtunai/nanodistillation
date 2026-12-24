@@ -25,6 +25,9 @@ dependencies = ["torch>=2.2", "transformers>=4.56"]
 [project.optional-dependencies]
 trl = ["trl>=1.0", "datasets", "accelerate"]
 dev = ["pytest", "trl>=1.0", "datasets", "accelerate"]
+# The CUDA kernels are compiled by NVRTC through cuda-core. Pick the one that matches the CUDA of your PyTorch build.
+cuda12 = ["cuda-core[cu12]"]
+cuda13 = ["cuda-core[cu13]"]
 
 [project.urls]
 Repository = "https://github.com/dtunai/nanodistillation"
