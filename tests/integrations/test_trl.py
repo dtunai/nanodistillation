@@ -8,8 +8,8 @@ import torch
 import nanodistillation as nd
 from conftest import EOS, PAD
 from nanodistillation.backends import SGLangServer
-from nanodistillation.backends.fake import FakeServer
-from nanodistillation.trl import rollout_func, trl_equivalent
+from nanodistillation.testing import FakeServer
+from nanodistillation.integrations.trl import rollout_func, trl_equivalent
 
 trl = pytest.importorskip("trl")
 

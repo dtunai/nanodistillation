@@ -71,7 +71,7 @@ The two `_paper` recipes exist because the papers and TRL's defaults differ. The
 teacher and, by its repository's note, forward KL for every reported result; TRL defaults to the starting weights and a
 mixture on the top 100. The SDPO paper adopts a Jensen-Shannon form; TRL defaults to the realized token.
 
-`nanodistillation.trl.trl_equivalent(nd.get("sdft"))` returns the TRL trainer, its config class and the settings that match a
+`nanodistillation.integrations.trl.trl_equivalent(nd.get("sdft"))` returns the TRL trainer, its config class and the settings that match a
 recipe, or None for `opsd` and `opd_student_topk`. The defaults of `sdft`, `sdpo`, `iw_opd`, `opd_topk` and `opd` are TRL's defaults, and a
 test checks that against the installed TRL.
 
@@ -153,7 +153,7 @@ TRL's own trainers can draw their samples through this library, which is how the
 
 ```python
 from trl import GRPOTrainer
-from nanodistillation.trl import rollout_func
+from nanodistillation.integrations.trl import rollout_func
 
 trainer = GRPOTrainer(model=model, reward_funcs=reward, args=config, train_dataset=data,
                       rollout_func=rollout_func(SGLangServer("http://localhost:30000")))
@@ -178,7 +178,7 @@ recipe asks a backend for what it cannot return.
   with `prompt_logprobs=k` and `max_tokens=1`.
 - **SGLang** is asked through its native `/generate`: `input_ids`, `max_new_tokens=0`, `return_logprob`,
   `logprob_start_len`, `top_logprobs_num`, and `token_ids_logprob_rows` for tokens the caller names.
-- **`nanodistillation.backends.fake.FakeServer`** answers both shapes from a model in this process. It is for tests and laptops.
+- **`nanodistillation.testing.FakeServer`** answers both shapes from a model in this process. It is for tests and laptops.
 
 ## Kernels
 
@@ -378,19 +378,39 @@ The parts of a complete framework for this family of methods, and where this ver
 
 ```
 src/nanodistillation/
-  signals.py      TeacherSignal: what a teacher says about a batch, dense or sparse
-  objectives.py   the divergences and the Objective that picks one
-  views.py        what the teacher is shown
-  teachers.py     SelfTeacher (base, live, ema) and Router (one teacher per row)
-  methods.py      the recipes and the registry
-  step.py         distill_step: sample, score, compare
-  trainer.py      NanoDistillationTrainer, a transformers.Trainer
-  trl.py          rollout_func and trl_equivalent
-  backends/       LocalModel, VLLMServer, SGLangServer, FakeServer, check_tokenizer
-  kernels/        the loss over the vocabulary in C and CUDA: nd_kernels.h (the numerics), nd_cpu.c, nd_cuda.cu,
-                  and the Python that builds, loads and falls back
-tests/            169 tests, 45 of them for an NVIDIA GPU; tests/kernels/ holds the CPU stand-in for a CUDA block
-examples/         try_on_cpu.py, bench_kernels.py
+  __init__.py       the public names: get, available, register, distill_step, Method, Objective, ...
+  step.py           distill_step: sample, score, compare
+  signals.py        TeacherSignal: what a teacher says about a batch, dense or sparse
+  methods/          the recipes, grouped by who the teacher is
+    registry.py       Method, register, get, available
+    external.py       another model: opd, gkd, opd_topk, opd_student_topk, iw_opd
+    routed.py         one of several: mopd
+    self_distillation.py  the student itself: sdft, sdft_paper, opsd, sdpo, sdpo_paper
+  objectives/       how student and teacher are compared at each token
+    divergences.py    forward KL, reverse KL, the mixture; a few tokens with a tail
+    losses.py         whole vocabulary, student's top-k, teacher's top-k, realized token
+    weighting.py      position weights, the importance ratio, the reduction
+    objective.py      Objective, which picks among them
+  teachers/         who teaches and what they are shown
+    views.py          SameContext, PrivilegedContext, Reprompt
+    self_teacher.py   SelfTeacher: starting weights, current weights, moving average
+    router.py         Router: one teacher per row
+  backends/         where a model runs
+    protocols.py      Sampler, Scorer, Rollouts
+    local.py          LocalModel, in this process
+    vllm.py           VLLMServer
+    sglang.py         SGLangServer
+    http.py           the JSON transport of the served backends
+    tokenizers.py     check_tokenizer
+  kernels/          the loss over the vocabulary in C and CUDA
+    nd_kernels.h      the numerics, written once
+    nd_cpu.c, nd_cuda.cu   the two builds
+    _c.py, _cuda.py   building, loading and launching
+  training/         NanoDistillationTrainer, a transformers.Trainer
+  integrations/     trl.py: rollout_func and trl_equivalent
+  testing/          FakeServer: vLLM's and SGLang's formats from a model in this process
+tests/              one folder per package above; tests/kernels/ also holds the CPU stand-in for a CUDA block
+examples/           try_on_cpu.py, bench_kernels.py
 ```
 
 ## Developing

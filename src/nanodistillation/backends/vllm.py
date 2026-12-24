@@ -16,7 +16,8 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 
 from ..signals import TeacherSignal
-from .base import Rollouts, get_json, post_json
+from .http import get_json, post_json
+from .protocols import Rollouts
 
 
 class VLLMServer:

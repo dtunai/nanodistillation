@@ -12,7 +12,7 @@ reported position has no predecessor in the scored range, so this client reads t
 `token_ids_logprob_rows` gives one list of token ids per scored position. That lets a served teacher be projected onto
 the student's own top-k tokens, which a vLLM teacher cannot do. SGLang takes it for one sequence per request.
 
-The tests run this client against the fake server in `nanodistillation.backends.fake`, which follows the shapes above.
+The tests run this client against the fake server in `nanodistillation.testing`, which follows the shapes above.
 """
 
 from __future__ import annotations
@@ -21,7 +21,8 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 
 from ..signals import TeacherSignal
-from .base import Rollouts, post_json
+from .http import post_json
+from .protocols import Rollouts
 
 
 def _value(entry):

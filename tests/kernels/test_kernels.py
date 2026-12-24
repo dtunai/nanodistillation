@@ -39,7 +39,7 @@ ALPHAS = (0.0, 0.1, 0.5, 0.9, 1.0)
 VOCABS = (1, 2, 7, 48, 1000, 50000)
 TOL = {torch.float32: 5e-6, torch.float64: 1e-12}
 SOURCES = Path(kernels.__file__).parent
-STAND_IN = Path(__file__).parent / "kernels" / "cuda_on_cpu.cpp"
+STAND_IN = Path(__file__).parent / "cuda_on_cpu.cpp"
 
 
 @pytest.fixture(params=["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])

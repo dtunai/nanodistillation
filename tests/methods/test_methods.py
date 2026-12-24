@@ -7,7 +7,7 @@ import nanodistillation as nd
 from conftest import EOS, PAD, make_model
 from nanodistillation import Method, Objective, PrivilegedContext, Reprompt, SelfTeacher, distill_step
 from nanodistillation.backends import LocalModel, SGLangServer, VLLMServer
-from nanodistillation.backends.fake import FakeServer
+from nanodistillation.testing import FakeServer
 from nanodistillation.step import pick_solutions
 
 

@@ -8,11 +8,11 @@ from __future__ import annotations
 import torch
 
 from . import kernels
-from .backends.base import Rollouts
+from .backends.protocols import Rollouts
 from .backends.local import LocalModel, completion_logits
 from .methods import Method
 from .teachers import Router
-from .views import is_conversational
+from .teachers.views import is_conversational
 
 
 def encode_prompt(tokenizer, prompt, max_length: int | None = None, **template_args) -> list[int]:

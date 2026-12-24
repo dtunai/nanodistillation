@@ -12,11 +12,11 @@ from collections import defaultdict
 
 from transformers import Trainer, TrainerCallback, TrainingArguments
 
-from . import methods as method_registry
-from .backends.base import ServerError, check_tokenizer
-from .methods import Method
-from .step import distill_step
-from .teachers import Router, SelfTeacher
+from .. import methods as method_registry
+from ..backends import ServerError, check_tokenizer
+from ..methods import Method
+from ..step import distill_step
+from ..teachers import Router, SelfTeacher
 
 
 def _collate(rows):

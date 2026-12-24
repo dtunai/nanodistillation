@@ -7,7 +7,7 @@ import torch
 
 from conftest import EOS, PAD
 from nanodistillation.backends import LocalModel, SGLangServer, VLLMServer
-from nanodistillation.backends.fake import FakeServer
+from nanodistillation.testing import FakeServer
 
 
 def test_local_sampling_logprobs_agree_with_scoring(student, prompts):

@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import torch
 
-from .local import LocalModel, eval_mode
+from ..backends.local import LocalModel, eval_mode
 
 
 class FakeServer:

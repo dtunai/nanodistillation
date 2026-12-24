@@ -8,7 +8,7 @@ import torch
 
 from .. import kernels
 from ..signals import TeacherSignal
-from .base import Rollouts
+from .protocols import Rollouts
 
 
 def pad_sequences(sequences: list[list[int]], pad_id: int, side: str = "right", device=None) -> tuple[torch.Tensor, torch.Tensor]:

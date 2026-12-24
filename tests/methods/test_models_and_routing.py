@@ -11,9 +11,9 @@ import nanodistillation as nd
 from conftest import EOS, PAD, VOCAB, make_tokenizer
 from nanodistillation import NanoDistillationTrainer, Router, distill_step
 from nanodistillation.backends import LocalModel, ServerError, SGLangServer, VLLMServer, check_tokenizer
-from nanodistillation.backends.fake import FakeServer
+from nanodistillation.testing import FakeServer
 from nanodistillation.step import end_token_ids
-from nanodistillation.trl import rollout_func
+from nanodistillation.integrations.trl import rollout_func
 
 THINK = 40  # the token the toy chat template writes when thinking is switched on
 CHAT = [{"prompt": [{"role": "user", "content": "w7 w8"}]}, {"prompt": [{"role": "user", "content": "w5 w9 w11"}]}]

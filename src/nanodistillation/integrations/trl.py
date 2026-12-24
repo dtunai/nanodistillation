@@ -7,8 +7,8 @@ trainer and settings that implement the same method as a recipe here, for anyone
 
 from __future__ import annotations
 
-from .methods import Method
-from .step import encode_prompt, end_token_ids
+from ..methods import Method
+from ..step import encode_prompt, end_token_ids
 
 
 def rollout_func(sampler, *, max_new_tokens: int | None = None, temperature: float | None = None, top_p: float | None = None, top_k: int | None = None):

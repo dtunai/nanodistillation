@@ -10,8 +10,7 @@ from .methods import Method, available, get, register
 from .objectives import Objective
 from .signals import TeacherSignal
 from .step import distill_step, encode_prompt
-from .teachers import Router, SelfTeacher
-from .views import PrivilegedContext, Reprompt, SameContext
+from .teachers import PrivilegedContext, Reprompt, Router, SameContext, SelfTeacher
 
 try:
     from ._version import __version__  # written when the package is built or installed; the version is the git tag
@@ -22,7 +21,7 @@ __all__ = ["Method", "Objective", "PrivilegedContext", "Reprompt", "Router", "Sa
 
 def __getattr__(name):
     if name == "NanoDistillationTrainer":  # imported on demand, so that the core does not need transformers' Trainer
-        from .trainer import NanoDistillationTrainer
+        from .training import NanoDistillationTrainer
 
         return NanoDistillationTrainer
     raise AttributeError(name)

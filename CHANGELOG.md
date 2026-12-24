@@ -20,4 +20,5 @@ a minor version may change the API.
 
 ### Changed
 
+- The package is laid out in sub-packages: `methods`, `objectives`, `teachers`, `backends`, `kernels`, `training`, `integrations` and `testing`. `nanodistillation.trl` is now `nanodistillation.integrations.trl`, and `nanodistillation.backends.fake.FakeServer` is `nanodistillation.testing.FakeServer`. The names imported from `nanodistillation` and from `nanodistillation.backends` are unchanged.
 - Where a distribution gives a token no probability, that token's part of a divergence is 0 and, in the mixture, the other distribution's part still counts. Before, the mixture dropped the whole entry and the gradient could be NaN.

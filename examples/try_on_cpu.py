@@ -15,7 +15,7 @@ import torch
 import nanodistillation as nd
 from conftest import EOS, PAD, make_model, make_tokenizer  # the tiny model and tokenizer the tests use
 from nanodistillation.backends import LocalModel, SGLangServer
-from nanodistillation.backends.fake import FakeServer
+from nanodistillation.testing import FakeServer
 
 torch.manual_seed(0)
 student, teacher, tokenizer = make_model(0), make_model(1), make_tokenizer()

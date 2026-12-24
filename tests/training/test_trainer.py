@@ -7,7 +7,7 @@ import nanodistillation as nd
 from conftest import EOS, PAD
 from nanodistillation import NanoDistillationTrainer
 from nanodistillation.backends import LocalModel, SGLangServer
-from nanodistillation.backends.fake import FakeServer
+from nanodistillation.testing import FakeServer
 
 
 def arguments(tmp_path, steps=3):
