@@ -16,7 +16,7 @@ def has_gradient(model):
 
 
 def test_registry_lists_and_extends():
-    assert nd.available() == ["gkd", "iw_opd", "mopd", "opd", "opd_topk", "opsd", "sdft", "sdft_paper", "sdpo", "sdpo_paper"]
+    assert nd.available() == ["gkd", "iw_opd", "mopd", "opd", "opd_student_topk", "opd_topk", "opsd", "sdft", "sdft_paper", "sdpo", "sdpo_paper"]
     for name in nd.available():
         method = nd.get(name)
         assert method.reference and method.name == name

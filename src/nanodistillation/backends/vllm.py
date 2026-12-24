@@ -35,6 +35,12 @@ class VLLMServer:
             self._model = get_json(f"{self.base_url}/v1/models", headers=self.headers)["data"][0]["id"]
         return self._model
 
+    def tokenize(self, text: str) -> list[int]:
+        """The server's token ids for a text, without added special tokens: vLLM's `/tokenize`. The fields are those
+        of `TokenizeCompletionRequest` and `TokenizeResponse` in vLLM's API reference; not tried on a real server."""
+        payload = {"model": self.model, "prompt": text, "add_special_tokens": False}
+        return [int(t) for t in post_json(f"{self.base_url}/tokenize", payload, self.timeout, self.headers)["tokens"]]
+
     def sample(self, prompt_ids, *, max_new_tokens=128, temperature=1.0, top_p=1.0, top_k=0, stop_token_ids=None) -> Rollouts:
         def send(prompt):
             payload = {

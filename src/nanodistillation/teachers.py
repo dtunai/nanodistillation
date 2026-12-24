@@ -63,10 +63,17 @@ def merge_signals(parts: list[tuple[list[int], TeacherSignal]], size: int) -> Te
 
 class Router:
     """Several teachers, one per row: each rollout is scored by exactly one teacher, chosen by a key in the row
-    (multi-teacher on-policy distillation). Teachers are never averaged."""
+    (multi-teacher on-policy distillation). Teachers are never averaged.
+
+    A row whose key is missing, or names no teacher, goes to the default teacher: the one named by `default`, or the
+    one registered as "default". That is the rule of Miles' `--opd-teacher-urls`. Without a default it is an error.
+    """
 
     def __init__(self, teachers: dict, key: str = "teacher_id", default: str | None = None):
-        self.teachers, self.key, self.default = dict(teachers), key, default
+        self.teachers, self.key = dict(teachers), key
+        self.default = default if default is not None else ("default" if "default" in self.teachers else None)
+        if self.default is not None and self.default not in self.teachers:
+            raise KeyError(f"the default teacher {self.default!r} is not one of {sorted(self.teachers)}")
         shared = None
         for teacher in self.teachers.values():
             caps = set(getattr(teacher, "capabilities", ()))
@@ -76,9 +83,11 @@ class Router:
     def route(self, rows: list[dict]) -> list[str]:
         names = []
         for row in rows:
-            name = row.get(self.key, self.default)
+            name = row.get(self.key)
             if name not in self.teachers:
-                raise KeyError(f"row asks for teacher {name!r}; known teachers: {sorted(self.teachers)}")
+                if self.default is None:
+                    raise KeyError(f"row asks for teacher {name!r}; known teachers: {sorted(self.teachers)}, and none is the default")
+                name = self.default
             names.append(name)
         return names
 

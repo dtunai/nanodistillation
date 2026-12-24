@@ -8,7 +8,7 @@ trainer and settings that implement the same method as a recipe here, for anyone
 from __future__ import annotations
 
 from .methods import Method
-from .step import encode_prompt
+from .step import encode_prompt, end_token_ids
 
 
 def rollout_func(sampler, *, max_new_tokens: int | None = None, temperature: float | None = None, top_p: float | None = None, top_k: int | None = None):
@@ -16,7 +16,8 @@ def rollout_func(sampler, *, max_new_tokens: int | None = None, temperature: flo
     `completion_ids`, `logprobs` and `logprob_token_ids`, one completion for each prompt it is given. (TRL 1.20's
     GRPO trainer has already repeated each prompt `num_generations` times when it calls the function.)
 
-    Settings left as None are read from the trainer (`max_completion_length`, `temperature`, `top_p`, `top_k`).
+    Settings left as None are read from the trainer (`max_completion_length`, `temperature`, `top_p`, `top_k`), as
+    are its `chat_template_kwargs` and the end tokens of its model's generation config.
     The sampler must hold the weights the trainer is training for the samples to be on-policy; keeping a server in
     step with the trainer is the caller's job.
     """
@@ -24,8 +25,8 @@ def rollout_func(sampler, *, max_new_tokens: int | None = None, temperature: flo
     def run(prompts, trainer):
         tokenizer = getattr(trainer, "processing_class", None) or getattr(trainer, "tokenizer", None)
         args = trainer.args
-        prompt_ids = [encode_prompt(tokenizer, prompt) for prompt in prompts]
-        eos = tokenizer.eos_token_id
+        prompt_ids = [encode_prompt(tokenizer, prompt, **(getattr(trainer, "chat_template_kwargs", None) or {})) for prompt in prompts]
+        stops = end_token_ids(tokenizer, getattr(trainer, "model", None))
         pick = lambda value, name, default: value if value is not None else (getattr(args, name, None) if getattr(args, name, None) is not None else default)
         rollouts = sampler.sample(
             prompt_ids,
@@ -33,7 +34,7 @@ def rollout_func(sampler, *, max_new_tokens: int | None = None, temperature: flo
             temperature=pick(temperature, "temperature", 1.0),
             top_p=pick(top_p, "top_p", 1.0),
             top_k=pick(top_k, "top_k", 0) or 0,
-            stop_token_ids=[eos] if eos is not None else None,
+            stop_token_ids=stops or None,
         )
         if rollouts.logprobs is None:
             raise ValueError("this sampler reported no log-probabilities for its samples, which TRL's contract requires")

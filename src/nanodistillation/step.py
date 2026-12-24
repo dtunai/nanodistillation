@@ -15,10 +15,11 @@ from .teachers import Router
 from .views import is_conversational
 
 
-def encode_prompt(tokenizer, prompt, max_length: int | None = None) -> list[int]:
-    """Token ids for a text prompt or a list of chat messages, ready for the model to continue."""
+def encode_prompt(tokenizer, prompt, max_length: int | None = None, **template_args) -> list[int]:
+    """Token ids for a text prompt or a list of chat messages, ready for the model to continue. `template_args` go
+    to the chat template: a thinking switch such as `reasoning_effort` or `enable_thinking`, for example."""
     if is_conversational(prompt):
-        ids = tokenizer.apply_chat_template(prompt, add_generation_prompt=True, tokenize=True, return_dict=False)
+        ids = tokenizer.apply_chat_template(prompt, add_generation_prompt=True, tokenize=True, return_dict=False, **template_args)
     else:
         ids = tokenizer(prompt, add_special_tokens=True)["input_ids"]
     ids = list(ids)
@@ -30,6 +31,14 @@ def encode_prompt(tokenizer, prompt, max_length: int | None = None) -> list[int]
     if max_length and len(ids) > max_length:
         ids = ids[-max_length:]  # keep the end of the prompt, as TRL does
     return ids
+
+
+def end_token_ids(tokenizer, model=None) -> list[int]:
+    """Every token that ends a completion: the tokenizer's end token and those of the model's generation config.
+    A chat model often has more than one, an end-of-turn token next to the end-of-text token."""
+    listed = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
+    found = [tokenizer.eos_token_id, *(listed if isinstance(listed, (list, tuple)) else [listed])]
+    return list(dict.fromkeys(int(token) for token in found if token is not None))
 
 
 def pick_solutions(texts: list[str], rewards: list[float], group_size: int, threshold: float, reprompt_on_own_success: bool) -> list[str | None]:
@@ -67,6 +76,9 @@ def distill_step(
     top_k: int = 0,
     num_generations: int = 1,
     rollouts: Rollouts | None = None,
+    stop_token_ids: list[int] | None = None,
+    chat_template_kwargs: dict | None = None,
+    teacher_chat_template_kwargs: dict | None = None,
 ) -> tuple[torch.Tensor, dict]:
     """Returns `(loss, metrics)`. The loss carries gradients for the student only.
 
@@ -76,15 +88,22 @@ def distill_step(
         must hold the student's current weights for the samples to be on-policy.
     reward_fn: `(rows, completion_texts) -> list[float]`, for methods that need a reward.
     rollouts: samples drawn elsewhere for exactly these rows, in place of sampling here.
+    stop_token_ids: the tokens that end a completion. Default: `end_token_ids(tokenizer, student)`.
+    chat_template_kwargs: arguments for the tokenizer's chat template when the prompt is a list of messages, such as
+        a thinking switch. `teacher_chat_template_kwargs` are those for the teacher's prompt; left out, the teacher
+        gets the student's. The completion is scored after both prompts, so the two must end where the same
+        continuation makes sense: a prompt that already opens a thinking block does not go with one that does not.
     """
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
-    eos_id = tokenizer.eos_token_id
+    stops = end_token_ids(tokenizer, student) if stop_token_ids is None else list(stop_token_ids)
+    student_args = dict(chat_template_kwargs or {})
+    teacher_args = student_args if teacher_chat_template_kwargs is None else dict(teacher_chat_template_kwargs)
     rows = [row for row in rows for _ in range(num_generations)]
-    prompt_ids = [encode_prompt(tokenizer, row["prompt"], max_prompt_length) for row in rows]
+    prompt_ids = [encode_prompt(tokenizer, row["prompt"], max_prompt_length, **student_args) for row in rows]
 
     if rollouts is None:
-        sampler = sampler or LocalModel(student, pad_id, eos_id)
-        rollouts = sampler.sample(prompt_ids, max_new_tokens=max_completion_length, temperature=temperature, top_p=top_p, top_k=top_k, stop_token_ids=[eos_id] if eos_id is not None else None)
+        sampler = sampler or LocalModel(student, pad_id, stops)
+        rollouts = sampler.sample(prompt_ids, max_new_tokens=max_completion_length, temperature=temperature, top_p=top_p, top_k=top_k, stop_token_ids=stops or None)
     completions = rollouts.completion_ids
 
     solutions: list[str | None] = [None] * len(rows)
@@ -108,7 +127,7 @@ def distill_step(
     kept_rows = [rows[i] for i in keep]
     kept_prompts = [prompt_ids[i] for i in keep]
     kept_completions = [completions[i] for i in keep]
-    teacher_prompt_ids = [encode_prompt(tokenizer, teacher_prompts[i], None) for i in keep]
+    teacher_prompt_ids = [encode_prompt(tokenizer, teacher_prompts[i], None, **teacher_args) for i in keep]
 
     student_logits, targets, mask = completion_logits(student, kept_prompts, kept_completions, pad_id)
 

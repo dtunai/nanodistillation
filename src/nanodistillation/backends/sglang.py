@@ -105,6 +105,10 @@ class SGLangServer:
         results = self._map(send, list(range(len(prompt_ids))))
         return TeacherSignal.from_lists([r[0] for r in results], [r[1] for r in results], [r[2] for r in results])
 
+    def tokenize(self, text: str) -> list[int]:
+        """The server's token ids for a text, without added special tokens: SGLang's native `/tokenize`."""
+        return [int(t) for t in post_json(f"{self.base_url}/tokenize", {"prompt": text, "add_special_tokens": False}, self.timeout, self.headers)["tokens"]]
+
     def update_weights_from_disk(self, model_path: str, **extra) -> dict:
         """Ask the server to reload weights of the same architecture from a path it can read. Fields as in SGLang's
         `UpdateWeightFromDiskReqInput`. The server must be started with an admin key if it requires one."""

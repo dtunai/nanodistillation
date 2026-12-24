@@ -91,6 +91,16 @@ def opd_topk(top_k: int = 8, alpha: float = 0.0, add_tail: bool = True) -> Metho
     )
 
 
+@register("opd_student_topk")
+def opd_student_topk(top_k: int = 16) -> Method:
+    return Method(
+        name="opd_student_topk", teacher="external", objective=Objective(mode="student_topk", alpha=1.0, top_k=top_k, add_tail=False),
+        reference="Li and others, Rethinking On-Policy Distillation, arXiv 2604.13016 (version 3), equation 5: reverse KL on the student's top-k tokens, k=16, with student and teacher both renormalized on them.",
+        trl=None,
+        notes="Needs a teacher that scores tokens the caller names: one in this process, or SGLang. Miles' --opd-log-prob-top-k uses the same support differently: as a number subtracted from the advantage, without a gradient of its own.",
+    )
+
+
 @register("iw_opd")
 def iw_opd(gamma: float = 0.5, epsilon: float = 1e-8) -> Method:
     return Method(

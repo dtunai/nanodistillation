@@ -7,11 +7,13 @@ teachers; generation settings named `max_completion_length`, `temperature`, `top
 
 from __future__ import annotations
 
+import warnings
 from collections import defaultdict
 
 from transformers import Trainer, TrainerCallback, TrainingArguments
 
 from . import methods as method_registry
+from .backends.base import ServerError, check_tokenizer
 from .methods import Method
 from .step import distill_step
 from .teachers import Router, SelfTeacher
@@ -53,9 +55,12 @@ class NanoDistillationTrainer(Trainer):
         dict of scorers by teacher id; for a self-teaching method, leave it out.
     sampler: where the student's samples come from. Default: the model being trained, in this process.
     reward_fn: `(rows, completion_texts) -> list[float]`, for methods that need one.
+    stop_token_ids, chat_template_kwargs, teacher_chat_template_kwargs: as in `distill_step`.
+    check_teacher_tokenizer: compare each served teacher's tokenizer with `tokenizer` before training. A difference
+        is an error; a server that cannot be asked is a warning.
     """
 
-    def __init__(self, model, args: TrainingArguments, train_dataset, tokenizer, method: Method | str, teacher=None, sampler=None, reward_fn=None, disable_dropout_in_model: bool = True, max_completion_length: int = 64, max_prompt_length: int | None = 512, temperature: float = 1.0, top_p: float = 1.0, top_k: int = 0, num_generations: int = 1, **kwargs):
+    def __init__(self, model, args: TrainingArguments, train_dataset, tokenizer, method: Method | str, teacher=None, sampler=None, reward_fn=None, disable_dropout_in_model: bool = True, max_completion_length: int = 64, max_prompt_length: int | None = 512, temperature: float = 1.0, top_p: float = 1.0, top_k: int = 0, num_generations: int = 1, stop_token_ids: list[int] | None = None, chat_template_kwargs: dict | None = None, teacher_chat_template_kwargs: dict | None = None, check_teacher_tokenizer: bool = True, **kwargs):
         args.remove_unused_columns = False  # the step needs the dataset's own columns, not model inputs
         if disable_dropout_in_model:
             disable_dropout(model)
@@ -63,7 +68,7 @@ class NanoDistillationTrainer(Trainer):
         self.method = method_registry.get(method) if isinstance(method, str) else method
         self.distill_tokenizer = tokenizer
         self.sampler, self.reward_fn = sampler, reward_fn
-        self.generation = dict(max_completion_length=max_completion_length, max_prompt_length=max_prompt_length, temperature=temperature, top_p=top_p, top_k=top_k, num_generations=num_generations)
+        self.generation = dict(max_completion_length=max_completion_length, max_prompt_length=max_prompt_length, temperature=temperature, top_p=top_p, top_k=top_k, num_generations=num_generations, stop_token_ids=stop_token_ids, chat_template_kwargs=chat_template_kwargs, teacher_chat_template_kwargs=teacher_chat_template_kwargs)
         pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
         if self.method.teacher == "self":
             if teacher is not None:
@@ -74,6 +79,12 @@ class NanoDistillationTrainer(Trainer):
         elif teacher is None:
             raise ValueError(f"method {self.method.name!r} needs a teacher")
         self.teacher = teacher
+        for name, scorer in (teacher.teachers.items() if isinstance(teacher, Router) else [("the teacher", teacher)]) if check_teacher_tokenizer else ():
+            if hasattr(scorer, "tokenize"):
+                try:
+                    check_tokenizer(scorer, tokenizer)
+                except ServerError as error:
+                    warnings.warn(f"the tokenizer of {name} could not be compared with the student's: {error}", RuntimeWarning, stacklevel=2)
         self._distill_metrics = defaultdict(list)
         self.add_callback(_TeacherSync(self))
 

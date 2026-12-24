@@ -16,9 +16,9 @@ from .local import LocalModel, eval_mode
 
 
 class FakeServer:
-    def __init__(self, model, pad_token_id: int, eos_token_id: int | None = None, name: str = "fake-model", host: str = "127.0.0.1", port: int = 0):
+    def __init__(self, model, pad_token_id: int, eos_token_id: int | None = None, name: str = "fake-model", host: str = "127.0.0.1", port: int = 0, tokenizer=None):
         self.local = LocalModel(model, pad_token_id, eos_token_id)
-        self.name = name
+        self.name, self.tokenizer = name, tokenizer  # with a tokenizer the server also answers `/tokenize`
         self.requests: list[tuple[str, dict]] = []
         self._lock = threading.Lock()
         outer = self
@@ -49,6 +49,9 @@ class FakeServer:
                             return self._send(200, outer._vllm_completions(payload))
                         if self.path == "/generate":
                             return self._send(200, outer._sglang_generate(payload))
+                        if self.path == "/tokenize" and outer.tokenizer is not None:
+                            tokens = outer.tokenizer(payload["prompt"], add_special_tokens=bool(payload.get("add_special_tokens", True)))["input_ids"]
+                            return self._send(200, {"tokens": tokens, "count": len(tokens), "max_model_len": getattr(outer.local.model.config, "max_position_embeddings", 0)})
                         if self.path in ("/update_weights_from_disk", "/load_lora_adapter"):
                             return self._send(200, {"success": True, "message": "accepted by the fake server"})
                 except ValueError as error:
