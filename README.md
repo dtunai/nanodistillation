@@ -185,7 +185,9 @@ How they are built:
   gradients, and second derivatives, go through PyTorch.
 - **C** is compiled at first use with the system compiler (`$CC`, `cc`, `gcc` or `clang`) into
   `~/.cache/nanodistillation` (or `$NANODISTILLATION_CACHE`), under a name that hashes the source, the flags and the
-  compiler, and loaded with `ctypes`. Rows are split over at most `torch.get_num_threads()` threads.
+  compiler, and loaded with `ctypes`. A library is code that will run, so it is never taken from a folder that
+  others can write to; a private folder of the process is used instead. Rows are split over at most
+  `torch.get_num_threads()` threads.
 - **CUDA** is compiled at first use by NVRTC through NVIDIA's `cuda-core` package, an optional dependency:
   `pip install "cuda-core[cu12]"` or `"cuda-core[cu13]"`, to match the CUDA of the PyTorch build. A tensor is passed
   by its address, nothing is copied, and the launch goes on PyTorch's device and current stream.
@@ -198,8 +200,8 @@ Where a kernel and the PyTorch path differ:
   PyTorch path casts everything to float32, float64 included.
 - The float32 kernel is closer to a float64 reference than the float32 PyTorch path (3e-7 against 2e-5 on the
   gradient, as measured below), because it sums in double precision.
-- Where a logit is minus infinity the loss is the same, but PyTorch's autograd gives NaN gradients for the reverse KL
-  and the mixture; the kernel treats such a term as a constant and returns finite gradients.
+- Where a logit is minus infinity, a token with no probability, both give the same loss and the same finite
+  gradient: that token's part of the sum is 0, and in the mixture the other distribution's part still counts.
 - The top-k modes take the top-k on the logits, not on the log-probabilities. The order is the same; two logits that
   differ by less than the rounding of `log_softmax` can be picked differently.
 - A token id outside the vocabulary is an `IndexError` in C. The CUDA build does not check: it returns the lowest
@@ -210,19 +212,21 @@ taken on top of the two tensors of logits, the gradient included; the ranges are
 
 | Vocabulary | alpha | Path | Forward | Backward | Peak |
 |---|---|---|---|---|---|
-| 32,000 | 0.0 | kernel | 0.02 s | 0.03 to 0.04 s | 31 MB |
-| 32,000 | 0.0 | PyTorch | 0.01 to 0.02 s | 0.01 s | 180 MB |
-| 32,000 | 0.5 | kernel | 0.03 s | 0.04 s | 31 MB |
-| 32,000 | 0.5 | PyTorch | 0.04 to 0.05 s | 0.02 to 0.03 s | 586 MB |
-| 152,000 | 0.0 | kernel | 0.08 s | 0.16 to 0.21 s | 149 MB |
-| 152,000 | 0.0 | PyTorch | 0.07 to 0.10 s | 0.04 to 0.05 s | 854 MB |
-| 152,000 | 0.5 | kernel | 0.12 s | 0.20 s | 149 MB |
-| 152,000 | 0.5 | PyTorch | 0.20 to 0.50 s | 0.17 to 0.50 s | 2,065 to 2,784 MB |
+| 32,000 | 0.0 | kernel | 0.03 s | under 0.01 s | 31 MB |
+| 32,000 | 0.0 | PyTorch | 0.02 s | under 0.01 s | 180 MB |
+| 32,000 | 0.5 | kernel | 0.06 s | under 0.01 s | 31 MB |
+| 32,000 | 0.5 | PyTorch | 0.05 s | 0.02 s | 555 MB |
+| 152,000 | 0.0 | kernel | 0.16 to 0.18 s | 0.01 s | 149 MB |
+| 152,000 | 0.0 | PyTorch | 0.09 to 0.11 s | 0.02 s | 854 MB |
+| 152,000 | 0.5 | kernel | 0.28 to 0.33 s | 0.01 s | 149 MB |
+| 152,000 | 0.5 | PyTorch | 0.23 to 0.28 s | 0.14 to 0.16 s | 2,635 MB |
 
-So on this CPU the kernel takes 6 to 19 times less memory, and its peak is the gradient itself. It is not faster for
-forward KL: its backward pass computes the row's sums again, where PyTorch reuses what the forward pass kept, and
-forward plus backward at a vocabulary of 152,000 took 0.24 to 0.29 s against 0.11 to 0.15 s. For the mixture it was as
-fast or faster. Nothing was measured on a GPU.
+When a gradient will be asked for, the kernel makes it in the same pass as the loss, so its forward column holds both
+and its backward pass only scales what was kept. On this CPU the kernel takes 6 to 18 times less memory, and its peak
+is the gradient itself. In time, forward plus backward, it is about one and a half times slower than PyTorch for
+forward KL (0.17 to 0.19 s against 0.11 to 0.13 s at a vocabulary of 152,000) and about level for the mixture (0.29
+to 0.34 s against 0.37 to 0.44 s): PyTorch's exponentials are vectorized and the kernel's are not. Nothing was
+measured on a GPU.
 
 **The CUDA kernels have not run on a GPU.** The machine they were written on has no NVIDIA GPU and no NVRTC. What
 stands in for that, and what does not, is in "What is checked and what is not". The first thing to run on an NVIDIA
