@@ -13,7 +13,10 @@ from .step import distill_step, encode_prompt
 from .teachers import Router, SelfTeacher
 from .views import PrivilegedContext, Reprompt, SameContext
 
-__version__ = "0.0.1"
+try:
+    from ._version import __version__  # written when the package is built or installed; the version is the git tag
+except ImportError:  # a source tree that was never built
+    __version__ = "0+unknown"
 __all__ = ["Method", "Objective", "PrivilegedContext", "Reprompt", "Router", "SameContext", "SelfTeacher", "TeacherSignal", "available", "distill_step", "encode_prompt", "get", "methods", "register", "__version__"]
 
 
