@@ -1,9 +1,10 @@
 # nanodistillation
 
-A small training library for on-policy distillation and self-distillation of language models. One step, many methods,
+A training framework for on-policy distillation and self-distillation of language models. One step, many methods,
 with Hugging Face TRL, vLLM and SGLang.
 
-Small on purpose: about 1,600 lines of source, and a method is a recipe of a few lines.
+The aim is a complete framework for this family: every published method as a recipe, every way of running a teacher,
+and the tooling around them. This is an early version; "What a full library would contain" says where it stands.
 
 **State, 24 December 2026:** version 0.0.1, an early version. 58 tests pass on a CPU with tiny random models.
 It has not been run against a real vLLM or SGLang server, and no model has been trained with it to any result. Read

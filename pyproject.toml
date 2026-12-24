@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "nanodistillation"
 version = "0.0.1"
-description = "A small training library for on-policy distillation and self-distillation of language models: one core, many methods, with TRL, vLLM and SGLang."
+description = "A training framework for on-policy distillation and self-distillation of language models: one step, many methods, with TRL, vLLM and SGLang."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
