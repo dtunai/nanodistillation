@@ -44,10 +44,10 @@ def cache_dir() -> Path:
     return Path(root)
 
 
-def build(source: Path, flags: tuple = FLAGS, output_flag: str = "-o") -> Path:
-    """Compile `source` (which may include nd_kernels.h) and return the path of the result, from the cache when the
-    same sources were compiled with the same compiler and flags before."""
-    cc = compiler()
+def build(source: Path, flags: tuple = FLAGS, cc: str | None = None) -> Path:
+    """Compile `source` (which may include the kernel sources) with the C compiler, or with `cc`, and return the path
+    of the result; from the cache when the same sources were compiled with the same compiler and flags before."""
+    cc = cc or compiler()
     if cc is None:
         raise RuntimeError("no C compiler found (looked for $CC, cc, gcc and clang)")
     digest = hashlib.sha256()
@@ -66,10 +66,11 @@ def build(source: Path, flags: tuple = FLAGS, output_flag: str = "-o") -> Path:
         except OSError:
             continue  # a cache folder that cannot be written: try the next one
         try:
-            done = subprocess.run([*cc.split(), *flags, f"-I{HERE}", str(source), output_flag, temporary, "-lm"], capture_output=True, text=True)
+            done = subprocess.run([*cc.split(), *flags, f"-I{HERE}", str(source), "-o", temporary, "-lm"], capture_output=True, text=True)
             if done.returncode != 0:
                 raise RuntimeError(f"{cc} could not compile {source.name}: {done.stderr.strip()[-800:]}")
-            os.replace(temporary, target)
+            os.chmod(temporary, 0o755)
+            os.replace(temporary, target)  # atomic: whoever builds at the same moment sees no file or a whole one
             return target
         finally:
             if os.path.exists(temporary):

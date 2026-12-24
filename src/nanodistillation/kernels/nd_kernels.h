@@ -15,14 +15,16 @@
  *
  * Elementwise arithmetic is in ND_REAL, sums are in double. Sums over the vocabulary are taken per thread and then
  * over the threads in the order 0, 1, 2, ..., so a result depends on nt but not on how the threads were scheduled.
+ * A log-probability is ((s_v - max s) / T) - log Z: the maximum is taken off before the division by the temperature,
+ * so that large logits lose nothing to it.
  */
 
 #ifndef ND_SLOTS
 #define ND_SLOTS(nt) (2 * (nt) + 6)
 /* result slots, relative to sh + 2 nt */
-#define ND_R_MAX_S 0 /* max of the student's logits over the row, times 1 / temperature */
+#define ND_R_MAX_S 0 /* max of the student's logits over the row */
 #define ND_R_MAX_T 1 /* the same for the teacher */
-#define ND_R_LOGZ_S 2 /* log sum exp(student logit / temperature - its max) */
+#define ND_R_LOGZ_S 2 /* log sum_v exp((s_v - max s) / T) */
 #define ND_R_LOGZ_T 3
 #define ND_R_SUM 4 /* dense_divergence: sum of the adjoints a_v; selected_logprob: sum of the upstream gradients */
 #define ND_R_LIVE 5 /* selected_logprob: how many upstream gradients are not zero */
@@ -78,8 +80,8 @@ ND_FN ND_(nd_dd) ND_(nd_dd_row)(const ND_REAL *s, const ND_REAL *t, const ND_REA
  * PyTorch reference: a NaN counts as 0 and an infinity as the largest finite number, both with a zero derivative
  * (torch.nan_to_num); then the cap, with a zero derivative at and above it (torch.clamp). */
 ND_FN void ND_(nd_dd_term)(const ND_(nd_dd) *c, long long j, const double *r, ND_REAL *f_out, ND_REAL *a_out, ND_REAL *p_out) {
-    const ND_REAL lp = (c->s[j] * c->it - (ND_REAL)r[ND_R_MAX_S]) - (ND_REAL)r[ND_R_LOGZ_S];
-    const ND_REAL lq = (c->t[j] * c->it - (ND_REAL)r[ND_R_MAX_T]) - (ND_REAL)r[ND_R_LOGZ_T];
+    const ND_REAL lp = (c->s[j] - (ND_REAL)r[ND_R_MAX_S]) * c->it - (ND_REAL)r[ND_R_LOGZ_S];
+    const ND_REAL lq = (c->t[j] - (ND_REAL)r[ND_R_MAX_T]) * c->it - (ND_REAL)r[ND_R_LOGZ_T];
     const ND_REAL p = ND_EXP(lp), q = ND_EXP(lq);
     ND_REAL f, a;
     if (c->alpha == 0) {
@@ -125,15 +127,17 @@ ND_FN void ND_(nd_dd_max)(const ND_(nd_dd) *c, int tid, int nt, double *sh) {
 
 /* phase 2: thread 0, the maxima over the row */
 ND_FN void ND_(nd_dd_rmax)(const ND_(nd_dd) *c, int tid, int nt, double *sh) {
-    double ms = sh[0], mt = sh[1];
+    double ms, mt;
     int i;
     if (tid != 0 || c->skip) return;
+    ms = sh[0];
+    mt = sh[1];
     for (i = 1; i < nt; ++i) {
         if (sh[2 * i] > ms) ms = sh[2 * i];
         if (sh[2 * i + 1] > mt) mt = sh[2 * i + 1];
     }
-    sh[2 * nt + ND_R_MAX_S] = ms * c->it;
-    sh[2 * nt + ND_R_MAX_T] = mt * c->it;
+    sh[2 * nt + ND_R_MAX_S] = ms;
+    sh[2 * nt + ND_R_MAX_T] = mt;
 }
 
 /* phase 3: each thread, the sums of exponentials over its entries */
@@ -143,8 +147,8 @@ ND_FN void ND_(nd_dd_sum)(const ND_(nd_dd) *c, int tid, int nt, double *sh) {
     long long j;
     if (c->skip) return;
     for (j = tid; j < c->v; j += nt) {
-        zs += ND_EXP(c->s[j] * c->it - ms);
-        zt += ND_EXP(c->t[j] * c->it - mt);
+        zs += ND_EXP((c->s[j] - ms) * c->it);
+        zt += ND_EXP((c->t[j] - mt) * c->it);
     }
     sh[2 * tid] = zs;
     sh[2 * tid + 1] = zt;
@@ -275,12 +279,13 @@ ND_FN void ND_(nd_sl_max)(const ND_(nd_sl) *c, int tid, int nt, double *sh) {
 }
 
 ND_FN void ND_(nd_sl_rmax)(const ND_(nd_sl) *c, int tid, int nt, double *sh) {
-    double ms = sh[0];
+    double ms;
     int i;
     if (tid != 0 || ND_SL_SKIP(c, sh, nt)) return;
+    ms = sh[0];
     for (i = 1; i < nt; ++i)
         if (sh[2 * i] > ms) ms = sh[2 * i];
-    sh[2 * nt + ND_R_MAX_S] = ms * c->it;
+    sh[2 * nt + ND_R_MAX_S] = ms;
 }
 
 ND_FN void ND_(nd_sl_sum)(const ND_(nd_sl) *c, int tid, int nt, double *sh) {
@@ -288,7 +293,7 @@ ND_FN void ND_(nd_sl_sum)(const ND_(nd_sl) *c, int tid, int nt, double *sh) {
     double zs = 0;
     long long j;
     if (ND_SL_SKIP(c, sh, nt)) return;
-    for (j = tid; j < c->v; j += nt) zs += ND_EXP(c->s[j] * c->it - ms);
+    for (j = tid; j < c->v; j += nt) zs += ND_EXP((c->s[j] - ms) * c->it);
     sh[2 * tid] = zs;
 }
 
@@ -307,7 +312,7 @@ ND_FN void ND_(nd_sl_out)(const ND_(nd_sl) *c, int tid, int nt, double *sh) {
     if (!c->out) return;
     for (i = tid; i < c->k; i += nt) {
         const long long id = c->ids[i];
-        c->out[i] = id >= 0 && id < c->v ? (c->s[id] * c->it - (ND_REAL)r[ND_R_MAX_S]) - (ND_REAL)r[ND_R_LOGZ_S] : -ND_BIG;
+        c->out[i] = id >= 0 && id < c->v ? (c->s[id] - (ND_REAL)r[ND_R_MAX_S]) * c->it - (ND_REAL)r[ND_R_LOGZ_S] : -ND_BIG;
     }
 }
 
@@ -319,7 +324,7 @@ ND_FN void ND_(nd_sl_grad)(const ND_(nd_sl) *c, int tid, int nt, double *sh) {
     long long i, j;
     if (!c->grad) return;
     for (j = tid; j < c->v; j += nt)
-        c->grad[j] = skip ? 0 : -c->it * ND_EXP((c->s[j] * c->it - (ND_REAL)r[ND_R_MAX_S]) - (ND_REAL)r[ND_R_LOGZ_S]) * (ND_REAL)r[ND_R_SUM];
+        c->grad[j] = skip ? 0 : -c->it * ND_EXP((c->s[j] - (ND_REAL)r[ND_R_MAX_S]) * c->it - (ND_REAL)r[ND_R_LOGZ_S]) * (ND_REAL)r[ND_R_SUM];
     for (i = 0; i < c->k && !skip; ++i) {
         const long long id = c->ids[i];
         if (id >= 0 && id < c->v && id % nt == tid) c->grad[id] += c->it * (c->g ? c->g[i] : 1);

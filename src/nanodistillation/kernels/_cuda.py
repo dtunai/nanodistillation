@@ -19,6 +19,7 @@ This module has not run on a GPU. See the README for what stands in for that.
 from __future__ import annotations
 
 import ctypes
+import io
 import threading
 from pathlib import Path
 
@@ -55,16 +56,17 @@ def kernels(index: int):
     if index not in _kernels and _error is None:
         with _lock:
             if index not in _kernels and _error is None:
+                log = io.StringIO()
                 try:
                     from cuda.core import Device, Program, ProgramOptions
 
                     with torch.cuda.device(index):  # PyTorch puts its own current device back afterwards
                         device = Device(index)
                         device.set_current()
-                        module = Program(source(), code_type="c++", options=ProgramOptions(std="c++17", arch=f"sm_{device.arch}")).compile("cubin")
+                        module = Program(source(), code_type="c++", options=ProgramOptions(std="c++17", arch=f"sm_{device.arch}")).compile("cubin", logs=log)
                         _kernels[index] = {name: module.get_kernel(name) for name in NAMES}
                 except Exception as error:  # cuda.core missing, no NVRTC, a compile error
-                    _error = f"{type(error).__name__}: {error}"
+                    _error = f"{type(error).__name__}: {error} {log.getvalue()[-800:]}".strip()
     return _kernels.get(index)
 
 
