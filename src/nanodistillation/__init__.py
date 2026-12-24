@@ -1,0 +1,25 @@
+"""nanodistillation: a small training library for on-policy distillation and self-distillation of language models.
+
+One step, many methods: the student samples, a teacher scores the samples token by token, an objective compares the
+two. The teacher can be another model, one of several, or the student itself shown more than the student sees; it can
+run in this process, behind vLLM or behind SGLang.
+"""
+
+from . import methods
+from .methods import Method, available, get, register
+from .objectives import Objective
+from .signals import TeacherSignal
+from .step import distill_step, encode_prompt
+from .teachers import Router, SelfTeacher
+from .views import PrivilegedContext, Reprompt, SameContext
+
+__version__ = "0.0.1"
+__all__ = ["Method", "Objective", "PrivilegedContext", "Reprompt", "Router", "SameContext", "SelfTeacher", "TeacherSignal", "available", "distill_step", "encode_prompt", "get", "methods", "register", "__version__"]
+
+
+def __getattr__(name):
+    if name == "NanoDistillationTrainer":  # imported on demand, so that the core does not need transformers' Trainer
+        from .trainer import NanoDistillationTrainer
+
+        return NanoDistillationTrainer
+    raise AttributeError(name)

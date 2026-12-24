@@ -1,0 +1,87 @@
+"""A model behind a vLLM server, through its OpenAI-compatible completions endpoint.
+
+Scoring follows what Hugging Face TRL does for a served teacher (`VLLMClient.get_sequence_logprobs`, TRL 1.20): the
+whole sequence, prompt plus completion, is sent as token ids with `prompt_logprobs=k` and `max_tokens=1`, and the
+answer's `prompt_logprobs` gives, for every position, the top-k tokens and the realized token. Start the teacher with
+`--logprobs-mode processed_logprobs` if a temperature other than 1 should reach the reported log-probabilities, and with
+`--max-logprobs k` for k above the server's default cap of 20 (both as TRL's documentation states).
+
+vLLM cannot score tokens that the caller names at prompt positions: its `logprob_token_ids` applies to generated
+positions only. Objectives on the student's support therefore need the SGLang backend or a local teacher.
+"""
+
+from __future__ import annotations
+
+import math
+from concurrent.futures import ThreadPoolExecutor
+
+from ..signals import TeacherSignal
+from .base import Rollouts, get_json, post_json
+
+
+class VLLMServer:
+    capabilities = frozenset({"sample", "score", "top_k", "rollout_logprobs"})
+
+    def __init__(self, base_url: str, model: str | None = None, timeout: float = 240.0, api_key: str | None = None, max_concurrent_requests: int = 8):
+        self.base_url = base_url.rstrip("/")
+        self._model = model
+        self.timeout = timeout
+        self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self.max_concurrent_requests = max_concurrent_requests
+
+    @property
+    def model(self) -> str:
+        if self._model is None:
+            self._model = get_json(f"{self.base_url}/v1/models", headers=self.headers)["data"][0]["id"]
+        return self._model
+
+    def sample(self, prompt_ids, *, max_new_tokens=128, temperature=1.0, top_p=1.0, top_k=0, stop_token_ids=None) -> Rollouts:
+        def send(prompt):
+            payload = {
+                "model": self.model,
+                "prompt": prompt,
+                "max_tokens": max_new_tokens,
+                "temperature": temperature,
+                "top_p": top_p,
+                "n": 1,
+                "logprobs": 1,
+                "return_token_ids": True,
+                "return_tokens_as_token_ids": True,
+            }
+            if top_k:
+                payload["top_k"] = top_k
+            if stop_token_ids:
+                payload["stop_token_ids"] = list(stop_token_ids)
+            return post_json(f"{self.base_url}/v1/completions", payload, self.timeout, self.headers)["choices"][0]
+
+        with ThreadPoolExecutor(max_workers=max(1, min(self.max_concurrent_requests, len(prompt_ids)))) as pool:
+            choices = list(pool.map(send, prompt_ids))
+        completions, logprobs = [], []
+        for choice in choices:
+            completions.append(list(choice["token_ids"]))
+            reported = (choice.get("logprobs") or {}).get("token_logprobs")
+            logprobs.append(None if reported is None else [float("nan") if v is None else float(v) for v in reported])
+        return Rollouts([list(p) for p in prompt_ids], completions, None if any(lp is None for lp in logprobs) else logprobs)
+
+    def score(self, prompt_ids, completion_ids, *, top_k=0, candidate_ids=None, dense=False, temperature=1.0) -> TeacherSignal:
+        if dense:
+            raise NotImplementedError("a vLLM server returns top-k log-probabilities, not full logits")
+        if candidate_ids is not None:
+            raise NotImplementedError("vLLM cannot score caller-named tokens at prompt positions; use SGLangServer or a local teacher")
+        k = max(int(top_k), 1)
+        sequences = [list(p) + list(c) for p, c in zip(prompt_ids, completion_ids)]
+        payload = {"model": self.model, "prompt": sequences, "max_tokens": 1, "temperature": temperature, "prompt_logprobs": k}
+        choices = post_json(f"{self.base_url}/v1/completions", payload, self.timeout, self.headers)["choices"]
+        ids, lps, actual = [], [], []
+        for choice, sequence, prompt in zip(choices, sequences, prompt_ids):
+            seq_ids, seq_lps, seq_actual = [], [], []
+            reported = choice["prompt_logprobs"]
+            for position in range(len(prompt), len(sequence)):
+                entry = (reported[position] if position < len(reported) else None) or {}
+                items = sorted(entry.items(), key=lambda item: item[1].get("rank", 0))[:k]
+                seq_ids.append([int(token) for token, _ in items])
+                seq_lps.append([-math.inf if math.isnan(item["logprob"]) else item["logprob"] for _, item in items])
+                real = entry.get(str(sequence[position]))
+                seq_actual.append(-math.inf if real is None or math.isnan(real["logprob"]) else real["logprob"])
+            ids.append(seq_ids), lps.append(seq_lps), actual.append(seq_actual)
+        return TeacherSignal.from_lists(ids, lps, actual)
