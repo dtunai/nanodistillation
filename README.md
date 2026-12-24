@@ -32,7 +32,7 @@ Where the teacher runs is a fifth, separate choice: in this process, behind vLLM
 
 ```python
 import nanodistillation as nd
-nd.available()   # ['gkd', 'iw_opd', 'mopd', 'opd', 'opd_topk', 'opsd', 'sdft', 'sdft_paper', 'sdpo', 'sdpo_paper']
+nd.available()   # ['gkd', 'iw_opd', 'mopd', 'opd', 'opd_student_topk', 'opd_topk', 'opsd', 'sdft', 'sdft_paper', 'sdpo', 'sdpo_paper']
 ```
 
 | Recipe | Teacher | Shown to the teacher | Objective | Source | Same method in TRL 1.20 |
@@ -40,8 +40,9 @@ nd.available()   # ['gkd', 'iw_opd', 'mopd', 'opd', 'opd_topk', 'opsd', 'sdft', 
 | `opd` | another model | the same prompt | reverse KL on the realized token | Thinking Machines Lab, "On-Policy Distillation", 2025 | nearest: `ServerDistillationTrainer` |
 | `gkd` | another model, in this process | the same prompt | generalized JSD over the vocabulary | arXiv 2306.13649 | `DistillationTrainer` |
 | `opd_topk` | another model, usually served | the same prompt | divergence on the teacher's top-k, with a tail bucket | a served teacher returns only its top-k | `AsyncDistillationTrainer` |
+| `opd_student_topk` | another model, in this process or behind SGLang | the same prompt | reverse KL on the student's top 16, both sides renormalized on them | arXiv 2604.13016, equation 5 | none |
 | `iw_opd` | another model | the same prompt | realized-token reverse KL, weighted by position | arXiv 2606.22600 | `IWOPDTrainer` |
-| `mopd` | one of several, by `teacher_id` | the same prompt | reverse KL on the realized token, advantage clipped at 5 | arXiv 2606.30406 (its third stage) | `DistillationTrainer` with a dict of teachers |
+| `mopd` | one of several, by `teacher_id`, with an optional `default` | the same prompt | reverse KL on the realized token, advantage clipped at 5 | arXiv 2606.30406 (its third stage) | `DistillationTrainer` with a dict of teachers |
 | `sdft` | the student at its starting weights | prompt plus `privileged_context` | mixture divergence on the student's top 100, importance-clipped | TRL's settings for arXiv 2601.19897 | `SDFTTrainer`, its defaults |
 | `sdft_paper` | a moving average of the student | prompt plus `privileged_context` | forward KL over the vocabulary | arXiv 2601.19897 as its authors ran it | `SDFTTrainer` with other settings |
 | `opsd` | the student at its starting weights | prompt plus `privileged_context` | forward KL over the vocabulary, each term capped | arXiv 2601.18734 | none |
@@ -54,7 +55,7 @@ mixture on the top 100. The SDPO paper adopts a Jensen-Shannon form; TRL default
 were checked on the papers' own pages on 24 December 2026.
 
 `nanodistillation.trl.trl_equivalent(nd.get("sdft"))` returns the TRL trainer, its config class and the settings that match a
-recipe, or None for `opsd`. The defaults of `sdft`, `sdpo`, `iw_opd`, `opd_topk` and `opd` are TRL's defaults, and a
+recipe, or None for `opsd` and `opd_student_topk`. The defaults of `sdft`, `sdpo`, `iw_opd`, `opd_topk` and `opd` are TRL's defaults, and a
 test checks that against the installed TRL.
 
 ## Use
@@ -82,7 +83,27 @@ trainer.train()
 ```
 
 The dataset columns are TRL's: `prompt` (text or chat messages), `privileged_context` for self-teaching methods,
-`teacher_id` for routed teachers.
+`teacher_id` for routed teachers. A row whose `teacher_id` is missing or names no teacher goes to the teacher
+registered as `"default"`, when there is one.
+
+A chat model with a thinking switch, more than one end token, and a teacher on a server:
+
+```python
+from nanodistillation.backends import check_tokenizer
+
+check_tokenizer(teacher, tokenizer)                       # the server's /tokenize against the student's tokenizer; ValueError if they differ
+loss, metrics = nd.distill_step(
+    student, tokenizer, rows, nd.get("opd"), teacher=teacher,
+    chat_template_kwargs={"reasoning_effort": "low"},     # arguments of the chat template, for the student's prompt
+    teacher_chat_template_kwargs=None,                    # None: the teacher's prompt gets the same; a dict: its own
+    stop_token_ids=None,                                  # None: the tokenizer's end token and those of student.generation_config
+)
+```
+
+`NanoDistillationTrainer` takes the same three arguments and runs the tokenizer check once for every served teacher.
+The completion is scored after the student's prompt and after the teacher's, so two different templates must end
+where the same continuation makes sense: a prompt that already opens a thinking block does not go with one that does
+not.
 
 A new method is one function:
 
@@ -115,6 +136,7 @@ trainer = GRPOTrainer(model=model, reward_funcs=reward, args=config, train_datas
 | The teacher's own top-k | yes | yes | yes |
 | Tokens the caller names, at every position | yes | no | yes |
 | Full logits | yes | no | no |
+| Its tokenizer compared with the student's (`check_tokenizer`) | not needed | yes, `/tokenize` | yes, `/tokenize` |
 
 So `sampled_token` and `teacher_topk` objectives work everywhere, `full_logits` needs a teacher in this process, and
 `student_topk` needs a local or an SGLang teacher. The step raises `NotImplementedError` with that explanation when a
@@ -125,6 +147,138 @@ recipe asks a backend for what it cannot return.
 - **SGLang** is asked through its native `/generate`: `input_ids`, `max_new_tokens=0`, `return_logprob`,
   `logprob_start_len`, `top_logprobs_num`, and `token_ids_logprob_rows` for tokens the caller names.
 - **`nanodistillation.backends.fake.FakeServer`** answers both shapes from a model in this process. It is for tests and laptops.
+
+## Kernels
+
+The loss over the vocabulary is the one place where this library runs code of its own in C and CUDA. Sampling and
+serving belong to vLLM and SGLang and the forward pass to PyTorch; a kernel there would only repeat them. The loss is
+different: it is a narrow piece of arithmetic with a gradient in closed form, and the PyTorch path builds several
+tensors of the size of the logits to compute it (two `log_softmax`, the elementwise divergence, and for the mixture a
+stacked pair and two more). A kernel keeps a handful of numbers per row and writes the gradient where it belongs.
+
+| Kernel | Equal to | Used by |
+|---|---|---|
+| `kernels.dense_divergence(student_logits, teacher_logits, alpha, pointwise_clip, temperature)` | `divergence(log_softmax(s / T), log_softmax(t / T), alpha, pointwise_clip)` | the `full_logits` mode: `gkd`, `opsd`, `sdft_paper` |
+| `kernels.selected_logprob(logits, token_ids, temperature)` | `log_softmax(logits / T).gather(-1, token_ids)` | the realized-token loss, both top-k modes, a local teacher's scores, the step's metrics |
+
+They are on by default. `NANODISTILLATION_KERNELS` chooses: `auto` (the default) runs CPU tensors in C and CUDA
+tensors in CUDA, and PyTorch wherever a kernel cannot be built, with one warning; `off` runs PyTorch everywhere; `c`
+and `cuda` run only that build and raise an error when it cannot be had.
+
+```python
+import nanodistillation.kernels as kernels
+kernels.status()
+# {'mode': 'auto', 'cpu': 'c', 'cpu_reason': 'compiled with the system compiler',
+#  'cuda': 'torch', 'cuda_reason': 'PyTorch sees no CUDA device', 'threads': 2, 'cache': '~/.cache/nanodistillation'}
+```
+
+How they are built:
+
+- **One source.** `kernels/nd_kernels.h` holds each kernel once, as phases over one row: the maxima, the sums of
+  exponentials, the loss with the sum of its adjoints, the gradient. In a phase a thread writes only its own slots and
+  its own strided entries and reads only what earlier phases wrote. `nd_cpu.c` runs the phases with one thread per
+  row; `nd_cuda.cu` runs one block of 256 threads per row with `__syncthreads()` between phases. float32 and float64
+  are the same text compiled twice. Sums are kept in double precision in both.
+- **The gradient is analytic**, with respect to the student's logits only: `dL/ds_j = (a_j - p_j * sum_v a_v) / T`,
+  where `a_v = dL/d log p_v` is `-q_v` for forward KL, `p_v * (log p_v - log q_v + 1)` for reverse KL and
+  `(1 - alpha) * p_v * (log p_v - log m_v)` for the mixture, and zero for a term that was capped. A teacher that needs
+  gradients, and second derivatives, go through PyTorch.
+- **C** is compiled at first use with the system compiler (`$CC`, `cc`, `gcc` or `clang`) into
+  `~/.cache/nanodistillation` (or `$NANODISTILLATION_CACHE`), under a name that hashes the source, the flags and the
+  compiler, and loaded with `ctypes`. Rows are split over at most `torch.get_num_threads()` threads.
+- **CUDA** is compiled at first use by NVRTC through NVIDIA's `cuda-core` package, an optional dependency:
+  `pip install "cuda-core[cu12]"` or `"cuda-core[cu13]"`, to match the CUDA of the PyTorch build. A tensor is passed
+  by its address, nothing is copied, and the launch goes on PyTorch's device and current stream.
+- **The PyTorch code stays**, as `kernels.reference_dense_divergence` and `kernels.reference_selected_logprob`: it is
+  the fallback and what the tests compare with. Apple MPS tensors use it.
+
+Where a kernel and the PyTorch path differ:
+
+- float32 and float64 logits are read as they are; every other type (bfloat16, float16) is cast to float32 first. The
+  PyTorch path casts everything to float32, float64 included.
+- The float32 kernel is closer to a float64 reference than the float32 PyTorch path (3e-7 against 2e-5 on the
+  gradient, as measured below), because it sums in double precision.
+- Where a logit is minus infinity the loss is the same, but PyTorch's autograd gives NaN gradients for the reverse KL
+  and the mixture; the kernel treats such a term as a constant and returns finite gradients.
+- The top-k modes take the top-k on the logits, not on the log-probabilities. The order is the same; two logits that
+  differ by less than the rounding of `log_softmax` can be picked differently.
+- A token id outside the vocabulary is an `IndexError` in C. The CUDA build does not check: it returns the lowest
+  float there.
+
+Measured on an Apple-silicon CPU with two threads, float32, 256 rows, `examples/bench_kernels.py`. Peak is the memory
+taken on top of the two tensors of logits, the gradient included; the ranges are three runs.
+
+| Vocabulary | alpha | Path | Forward | Backward | Peak |
+|---|---|---|---|---|---|
+| 32,000 | 0.0 | kernel | 0.02 s | 0.03 to 0.04 s | 31 MB |
+| 32,000 | 0.0 | PyTorch | 0.01 to 0.02 s | 0.01 s | 180 MB |
+| 32,000 | 0.5 | kernel | 0.03 s | 0.04 s | 31 MB |
+| 32,000 | 0.5 | PyTorch | 0.04 to 0.05 s | 0.02 to 0.03 s | 586 MB |
+| 152,000 | 0.0 | kernel | 0.08 s | 0.16 to 0.21 s | 149 MB |
+| 152,000 | 0.0 | PyTorch | 0.07 to 0.10 s | 0.04 to 0.05 s | 854 MB |
+| 152,000 | 0.5 | kernel | 0.12 s | 0.20 s | 149 MB |
+| 152,000 | 0.5 | PyTorch | 0.20 to 0.50 s | 0.17 to 0.50 s | 2,065 to 2,784 MB |
+
+So on this CPU the kernel takes 6 to 19 times less memory, and its peak is the gradient itself. It is not faster for
+forward KL: its backward pass computes the row's sums again, where PyTorch reuses what the forward pass kept, and
+forward plus backward at a vocabulary of 152,000 took 0.24 to 0.29 s against 0.11 to 0.15 s. For the mixture it was as
+fast or faster. Nothing was measured on a GPU.
+
+**The CUDA kernels have not run on a GPU.** The machine they were written on has no NVIDIA GPU and no NVRTC. What
+stands in for that, and what does not, is in "What is checked and what is not". The first thing to run on an NVIDIA
+machine is `python -m pytest -m cuda`.
+
+## Next to Miles
+
+[Miles](https://miles.radixark.com/docs/advanced/on-policy-distillation) adds on-policy distillation to a
+reinforcement-learning trainer on SGLang and Megatron. Its documentation and the module
+`miles/rollout/on_policy_distillation.py` were read on 24 December 2026.
+
+| | Miles | Here |
+|---|---|---|
+| What distillation is | a per-token reverse KL subtracted from the advantage of the RL estimator, `A_t - coef * KL_t` (coefficient 1.0 by default) | the whole loss; no reward term beside it |
+| The estimate of the KL | on the sampled token, or on 16 tokens: the student's top-k, the teacher's, their intersection, union or symmetric difference, weighted by the student's probabilities, the teacher's, or equally | on the sampled token, the teacher's top-k, the student's top-k, or the whole vocabulary |
+| Does the divergence have its own gradient | by its documentation no: it is a number in the advantage | yes for the top-k and whole-vocabulary modes; forward KL and the mixture as well as reverse KL |
+| Teachers | behind SGLang, or loaded in the Megatron trainer; several, routed per sample, with a reserved `default` | in this process, behind vLLM or behind SGLang; several, routed per row, with a `default`; the student itself (starting weights, current weights, moving average) shown more than the student |
+| Scale | a distributed trainer on Megatron with rollouts from SGLang | one process |
+
+Taken from Miles: the default teacher. Taken from the paper Miles cites for its top-k estimate (arXiv 2604.13016):
+the recipe `opd_student_topk`, which is that paper's equation 5 as a loss. Not taken: the top-k estimate as a reward.
+A number that depends only on the tokens before position t, attached to the token sampled at t, gives no gradient in
+expectation at t; it needs returns over later tokens to act, and this library has no estimator of returns. How Miles'
+trainer uses the number was not read.
+
+## Models
+
+What was read on the model cards and configuration files on 24 December 2026, and what follows for this library.
+No weights were downloaded and none of these models was run.
+
+| | Qwen4-35B-A3B | Inkling-2-Mini | Inkling-2-Small |
+|---|---|---|---|
+| Repository | `Qwen/Qwen4-35B-A3B` | `thinkingmachines/Inkling-2-Mini` | `thinkingmachines/Inkling-2-Small`, `-MXFP8` |
+| Licence | Apache-2.0 | Apache-2.0 | Apache-2.0 |
+| Size | 35B parameters, 3B active | 26.4B, 3.4B active | 594B, 17B active |
+| Class in transformers 5.27 | `Qwen4MoeForConditionalGeneration`; text only, `Qwen4MoeForCausalLM` | `Inkling2LoopForConditionalGeneration`; text only, `Inkling2LoopForCausalLM` | `Inkling2ForConditionalGeneration`; text only, `Inkling2ForCausalLM` |
+| Vocabulary | 248,320 | 201,024, of which the model scores the first 200,058 | as Mini |
+| End tokens | two: 248046 (`<\|im_end\|>`) and 248044 | 200006 | 200006 |
+| Thinking | `reasoning_effort`: `xhigh`, `high` (default), `low`, `off` | `reasoning_effort`: `none` to `max`, or a number from 0 to 0.99 (default 0.9); the lowest does not switch reasoning off entirely | not read |
+| Tokenizer | its own code on the card, `trust_remote_code=True` | no class of its own in transformers 5.27; what `AutoTokenizer` returns was not tried | as Mini |
+| Served by | vLLM and SGLang, by its card | vLLM and SGLang, by its card | vLLM, by vLLM's recipe; nothing found for SGLang |
+
+- **As a served teacher** each works with every recipe that a served teacher supports, since only token ids and
+  log-probabilities cross the wire. The student needs the teacher's tokenizer, so the student is a model of the same
+  family; `check_tokenizer` is the guard. Inkling-2-Small is a teacher only: it needs hundreds of gigabytes of GPU
+  memory.
+- **As a student in this process** the model has to return logits over the vocabulary for `input_ids` and support
+  `generate`. The text-only classes of both families do, with random weights of toy size, for `opd`, `gkd`,
+  `opd_student_topk` and `sdft`. `AutoModelForCausalLM` maps Qwen 4's configuration to the text-only class and has no
+  entry for Inkling 2's, whose class is named directly. Whether the published checkpoints load into the text-only
+  classes, and whether the quantized Inkling weights can be trained, was not tried.
+- **Thinking** is a chat-template argument: `chat_template_kwargs={"reasoning_effort": "off"}`. Qwen 4's generation
+  prompt ends with an opened `<think>` when thinking is on, so student and teacher need the same setting there.
+  Inkling 2's template writes the effort into a system line and opens nothing; the model writes its own turn marker.
+- **End tokens** are read from the tokenizer and from the model's generation configuration, so Qwen 4 stops at
+  either of its two.
 
 ## What this adds to TRL, and what it does not
 
@@ -144,7 +298,8 @@ A student that is sampled from a server must have its current weights there; thi
 
 ## What is checked and what is not
 
-Checked by the tests (`.venv/bin/python -m pytest -q`, 58 tests, about 12 seconds on a CPU):
+Checked by the tests (`.venv/bin/python -m pytest -q`: 120 pass in about 20 seconds on a CPU, and 42 that need an
+NVIDIA GPU are skipped without one). The same 120 pass with `NANODISTILLATION_KERNELS=off`.
 
 - the objectives return the same numbers as TRL 1.20's own helpers for full-vocabulary, top-k and realized-token
   losses, at forward KL, reverse KL and the mixture;
@@ -158,9 +313,59 @@ Checked by the tests (`.venv/bin/python -m pytest -q`, 58 tests, about 12 second
 - SDPO shows each sample the demonstration TRL's trainer would show it, on random rewards and group sizes;
 - with the teacher at the student's own weights the realized-token loss gives no update, at any sampling temperature
   and any objective temperature;
-- a teacher log-probability missing at a sampled token is an error, not a loss.
+- a teacher log-probability missing at a sampled token is an error, not a loss;
+- chat-template arguments reach the student's prompt and the teacher's separately, sampling stops at every end token,
+  a served teacher with another tokenizer is refused, a router sends unknown rows to its default teacher, and
+  `opd_student_topk` equals equation 5 of arXiv 2604.13016 computed by hand.
+
+The kernels, on the CPU:
+
+- **Against the PyTorch code.** Loss and gradient of both kernels equal the reference computed in float64, within
+  `tol * (1 + |value|)` with a `tol` of 5e-6 for the float32 build and 1e-12 for the float64 build, at alpha 0, 0.1,
+  0.5, 0.9 and 1, with and without the cap, at temperature 1 and 0.7, for vocabularies of 1, 2, 7, 48, 1,000 and
+  50,000, for row counts that do not divide the thread count, with masked rows, with logits of minus infinity, and
+  with logits around 3e4, around -3e4 and of the order of 1e30. The largest error measured for the float32 build is
+  3e-7.
+- **Gradients.** `torch.autograd.gradcheck` passes on the float64 build; each row's gradient sums to zero over the
+  vocabulary; adding a constant to a row's logits changes nothing; the divergence is zero when student equals teacher
+  and positive otherwise; a masked row gets a gradient of exactly zero.
+- **Every objective and a whole step** give the same loss and the same gradient with the kernels and without.
+- **Building.** Two threads that use the kernels for the first time at once get one library; without a compiler, and
+  with a compiler that fails, PyTorch runs with one warning; Apple MPS tensors use PyTorch.
+- **The tests can fail.** Eleven defects were put into `nd_kernels.h` one at a time (a wrong sign, a missing
+  temperature, a wrong adjoint, a thread that reads a neighbour's slot, and so on); the tests caught each.
+
+The CUDA kernels, without a GPU:
+
+- **The same numerics.** The CUDA build includes the header the C build includes, so the arithmetic that was checked
+  above is the arithmetic a GPU would run. What is CUDA-only is the scaffolding: a block per row, a thread's share of
+  the row, shared memory, and the barriers between phases.
+- **The scaffolding, played.** A stand-in (`tests/kernels/cuda_on_cpu.cpp`) compiles `nd_cuda.cu` itself for the CPU
+  with a block of T threads. With the threads of each phase run forward, in reverse and in three shuffled orders, the
+  results are bit for bit the same for T of 1, 2, 3, 8, 32 and 256, with every slot starting as NaN; a block of one
+  thread equals the C kernel bit for bit, and larger blocks agree with it within the tolerances above.
+- **The scaffolding, on real threads.** The kernel entries run as T host threads that wait for each other at every
+  `__syncthreads()`: the same bits as the played phases. ThreadSanitizer reports no race with the barriers and
+  reports races when they are taken away.
+- **The text given to NVRTC** passes clang's CUDA mode (`-x cuda --cuda-host-only -fsyntax-only`) with a 16-line
+  header standing in for the CUDA runtime's declarations; device code that calls a host function, or a phase without
+  `__device__`, is rejected by the same check.
+- **The Python side**, with only the launch replaced by the stand-in: the arguments arrive in the order and with the
+  C types that the kernels declare, and the results are right.
 
 Not checked:
+
+- **The CUDA kernels have not run on a GPU.** Not checked, and only a GPU can settle them: that NVRTC compiles the
+  source (clang's CUDA mode is not NVRTC, and whether NVRTC declares `exp`, `log`, `expf` and `logf` without an
+  include was not confirmed in its documentation); every call into `cuda-core` (written from its documentation, never
+  executed); that the launch shares PyTorch's context and stream correctly, also with several GPUs; float32 results
+  on a GPU, where fused multiply-add can change the last bits; speed and memory. `python -m pytest -m cuda` runs 42
+  tests for this on a machine with an NVIDIA GPU and `cuda-core`.
+- The kernels were built and run with Apple clang on one Apple-silicon Mac. No Linux, no gcc, no Windows (where the
+  C build is not expected to work: the flags are those of gcc and clang).
+- `check_tokenizer` was tried against the fake server only. SGLang's `/tokenize` fields are from its documentation;
+  vLLM's are from its API reference as a search engine summarised it, and were not read on the page.
+- None of the models in "Models" was loaded or run; the facts there are from their cards and configuration files.
 
 - **No real vLLM or SGLang server was used.** The vLLM client follows TRL's client; the SGLang client follows the
   documentation and the source of SGLang's main branch as read on 24 December 2026. Whether SGLang reports a value for
@@ -239,12 +444,12 @@ Ten parts a complete library for this family of methods would have, and where th
 | Rollout source: live, stale, cached or mixed samples | Partly. Live samples from this process or a server; samples drawn elsewhere can be passed in. No weight-version tags, no mixing with a dataset. |
 | Context builder: a student view and a teacher view | Yes: `SameContext`, `PrivilegedContext`, `Reprompt`. |
 | Scorer protocol with local, vLLM and SGLang backends | Yes. No Tinker backend; no hidden states or routed experts in the record. |
-| Router and aggregator | Partly. One teacher per row. No per-token weights, no domain normalisation, no random-subset scoring. |
+| Router and aggregator | Partly. One teacher per row, with a default. No per-token weights, no domain normalisation, no random-subset scoring. |
 | Teacher state: frozen, live, moving average | Yes. No interpolation with the initial teacher, no scheduled refresh. |
 | Divergences and estimators | Yes: forward, reverse and the mixture; whole vocabulary, top-k with a tail, realized token; three clips. No baselines. |
-| Advantage composer | Partly. Teacher log-ratio with clip and position weights. No mix with a verifier's reward. |
+| Advantage composer | Partly. Teacher log-ratio with clip and position weights. No mix with a verifier's reward or an RL advantage, which is what Miles does. |
 | Token masks and weights | Partly. Leading tokens can be skipped. No spans, no per-domain budgets. |
-| Tokenizer guard | Barely. A local teacher with another vocabulary size is refused. A served teacher is not checked. |
+| Tokenizer guard | Partly. A local teacher with another vocabulary size is refused. A served teacher's `/tokenize` is compared with the student's tokenizer on a few texts and the special tokens. |
 | Diagnostics | Partly. Mean student and teacher log-probability, length, the share of tokens the teacher did not report. |
 
 ## Layout
@@ -259,9 +464,11 @@ src/nanodistillation/
   step.py         distill_step: sample, score, compare
   trainer.py      NanoDistillationTrainer, a transformers.Trainer
   trl.py          rollout_func and trl_equivalent
-  backends/       LocalModel, VLLMServer, SGLangServer, FakeServer
-tests/            58 tests
-examples/         try_on_cpu.py
+  backends/       LocalModel, VLLMServer, SGLangServer, FakeServer, check_tokenizer
+  kernels/        the loss over the vocabulary in C and CUDA: nd_kernels.h (the numerics), nd_cpu.c, nd_cuda.cu,
+                  and the Python that builds, loads and falls back
+tests/            162 tests, 42 of them for an NVIDIA GPU; tests/kernels/ holds the CPU stand-in for a CUDA block
+examples/         try_on_cpu.py, bench_kernels.py
 ```
 
 ## Setting up
