@@ -24,7 +24,10 @@ from pathlib import Path
 import torch
 
 HERE = Path(__file__).parent
-FLAGS = ("-O3", "-fPIC", "-shared", "-std=c99")  # never -ffast-math: the kernels rely on NaN and infinity
+# Never -ffast-math: the kernels rely on NaN and infinity. And no contraction of a multiply and an add into one fused
+# operation: compilers differ in whether they do it by default (gcc does not in ISO C, clang does), and with it the
+# same source would give different last bits from one compiler to the next.
+FLAGS = ("-O3", "-fPIC", "-shared", "-std=c99", "-ffp-contract=off")
 SUFFIX = {torch.float32: "f32", torch.float64: "f64"}
 MIN_ELEMENTS_PER_THREAD = 1 << 19  # below this a second thread costs more than it saves
 

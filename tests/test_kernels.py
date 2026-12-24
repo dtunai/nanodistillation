@@ -539,7 +539,7 @@ def stand_in():
     """The real nd_cuda.cu compiled for the CPU: `nd_threads_*` and `nd_play_*` of tests/kernels/cuda_on_cpu.cpp."""
     if cxx() is None or _c.compiler() is None:
         pytest.skip("no C and C++ compiler")
-    library = ctypes.CDLL(str(_c.build(STAND_IN, ("-O3", "-fPIC", "-shared", "-std=c++17", "-pthread"), cxx())))
+    library = ctypes.CDLL(str(_c.build(STAND_IN, ("-O3", "-fPIC", "-shared", "-std=c++17", "-pthread", "-ffp-contract=off"), cxx())))  # no fused multiply-add, as in the C build: bit for bit needs the same arithmetic
     pointer, size, real, integer = ctypes.c_void_p, ctypes.c_int64, ctypes.c_double, ctypes.c_int
     for suffix in ("f32", "f64"):
         for how, extra in (("threads", [integer]), ("play", [integer, integer, ctypes.c_uint])):
@@ -625,7 +625,7 @@ def test_the_cuda_kernel_text_under_thread_sanitizer():
     taken away it finds some, which shows that it would."""
     if cxx() is None:
         pytest.skip("no C++ compiler")
-    flags = ("-O1", "-g", "-std=c++17", "-pthread", "-fsanitize=thread", "-DND_MAIN")
+    flags = ("-O1", "-g", "-std=c++17", "-pthread", "-ffp-contract=off", "-fsanitize=thread", "-DND_MAIN")
     try:
         with_barrier, without = _c.build(STAND_IN, flags, cxx()), _c.build(STAND_IN, (*flags, "-DND_NO_BARRIER"), cxx())
     except RuntimeError as error:
