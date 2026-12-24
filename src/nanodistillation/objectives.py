@@ -9,6 +9,10 @@ trainers), so that a number computed here means the same as there:
 - The sampled-token loss is the reverse KL estimated on the token the student realized.
 
 Every function returns a loss per completion token, shape `[B, T]`, and leaves masking and averaging to `reduce`.
+
+What runs over the whole vocabulary goes through `nanodistillation.kernels`: the divergence of the `full_logits` mode,
+and the student's log-probabilities at a few tokens for the other modes. Those are C and CUDA kernels with PyTorch as
+the fallback, and `divergence` below is the PyTorch code they must equal. `temperature` divides the logits.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 
+from . import kernels
 from .signals import TeacherSignal
 
 
@@ -63,40 +68,47 @@ def _on_support(student_lp: torch.Tensor, teacher_lp: torch.Tensor, add_tail: bo
     return divergence(student_lp, teacher_lp, alpha, pointwise_clip)
 
 
-def full_logits_loss(student_logits: torch.Tensor, signal: TeacherSignal, alpha: float, pointwise_clip: float | None = None) -> torch.Tensor:
+def full_logits_loss(student_logits: torch.Tensor, signal: TeacherSignal, alpha: float, pointwise_clip: float | None = None, temperature: float = 1.0) -> torch.Tensor:
     """Divergence over the whole vocabulary. Needs a local teacher."""
     if signal.logits is None:
         raise ValueError("full_logits needs the teacher's full logits, which a served teacher does not return")
     if signal.logits.shape[-1] != student_logits.shape[-1]:
         raise ValueError(f"teacher and student have different vocabulary sizes ({signal.logits.shape[-1]} and {student_logits.shape[-1]}); token-level distillation needs a shared vocabulary")
-    return divergence(torch.log_softmax(student_logits.float(), -1), torch.log_softmax(signal.logits.float(), -1), alpha, pointwise_clip)
+    return kernels.dense_divergence(student_logits, signal.logits, alpha, pointwise_clip, temperature)
 
 
-def student_topk_loss(student_logits: torch.Tensor, signal: TeacherSignal, top_k: int, alpha: float, add_tail: bool, pointwise_clip: float | None = None) -> torch.Tensor:
-    """Divergence on the student's top-k tokens, with the teacher projected onto them (TRL's `topk_logits`)."""
-    student_logp = torch.log_softmax(student_logits.float(), dim=-1)
-    student_lp, ids = torch.topk(student_logp, k=min(top_k, student_logp.shape[-1]), dim=-1)
-    return _on_support(student_lp, signal.logprobs_at(ids), add_tail, alpha, pointwise_clip)
+def student_topk_loss(student_logits: torch.Tensor, signal: TeacherSignal, top_k: int, alpha: float, add_tail: bool, pointwise_clip: float | None = None, temperature: float = 1.0) -> torch.Tensor:
+    """Divergence on the student's top-k tokens, with the teacher projected onto them (TRL's `topk_logits`).
+    The top-k is taken on the logits, which order as the log-probabilities do."""
+    ids = torch.topk(student_logits.detach(), k=min(top_k, student_logits.shape[-1]), dim=-1).indices
+    student_lp = kernels.selected_logprob(student_logits, ids, temperature)
+    return _on_support(student_lp, signal.logprobs_at(ids, temperature), add_tail, alpha, pointwise_clip)
 
 
-def teacher_topk_loss(student_logits: torch.Tensor, signal: TeacherSignal, alpha: float, add_tail: bool, top_k: int | None = None, pointwise_clip: float | None = None) -> torch.Tensor:
+def teacher_topk_loss(student_logits: torch.Tensor, signal: TeacherSignal, alpha: float, add_tail: bool, top_k: int | None = None, pointwise_clip: float | None = None, temperature: float = 1.0) -> torch.Tensor:
     """Divergence on the teacher's reported tokens, with the student projected onto them. This is what a served
     teacher allows: it returns its own top-k and nothing else."""
     if signal.token_ids is None:
         if signal.logits is None:
             raise ValueError("teacher_topk needs the teacher's top tokens")
-        lps, ids = torch.topk(torch.log_softmax(signal.logits.float(), -1), k=min(top_k or 20, signal.logits.shape[-1]), dim=-1)
+        ids = torch.topk(signal.logits, k=min(top_k or 20, signal.logits.shape[-1]), dim=-1).indices
+        lps = kernels.selected_logprob(signal.logits, ids, temperature)
     else:
         ids, lps = signal.token_ids, signal.logprobs
         if top_k:
             ids, lps = ids[..., :top_k], lps[..., :top_k]
     valid = ids >= 0
-    student_logp = torch.log_softmax(student_logits.float(), dim=-1).gather(-1, ids.clamp_min(0))
+    student_logp = kernels.selected_logprob(student_logits, ids.clamp_min(0), temperature)
     neg = torch.full_like(lps, -math.inf)
     return _on_support(torch.where(valid, student_logp, neg), torch.where(valid, lps, neg), add_tail, alpha, pointwise_clip)
 
 
-def sampled_token_loss(student_logits: torch.Tensor, completion_ids: torch.Tensor, signal: TeacherSignal, rollout_logprobs: torch.Tensor | None = None, position_weights: torch.Tensor | None = None, advantage_clip: float | None = None) -> torch.Tensor:
+def realized_logprob(logits: torch.Tensor, completion_ids: torch.Tensor, temperature: float = 1.0) -> torch.Tensor:
+    """Log-probability `[B, T]` of the realized tokens `[B, T]` under logits `[B, T, V]`."""
+    return kernels.selected_logprob(logits, completion_ids.clamp_min(0).unsqueeze(-1), temperature).squeeze(-1)
+
+
+def sampled_token_loss(student_logits: torch.Tensor, completion_ids: torch.Tensor, signal: TeacherSignal, rollout_logprobs: torch.Tensor | None = None, position_weights: torch.Tensor | None = None, advantage_clip: float | None = None, temperature: float = 1.0) -> torch.Tensor:
     """Reverse KL on the realized token: `(log p_student - log p_teacher).detach() * log p_student`.
 
     Its gradient is the score-function estimate of the reverse-KL gradient, which is also a policy gradient with the
@@ -110,7 +122,7 @@ def sampled_token_loss(student_logits: torch.Tensor, completion_ids: torch.Tenso
     missing = signal.mask & ~torch.isfinite(signal.actual_logprobs)
     if missing.any():
         raise ValueError(f"the teacher gave no log-probability for {int(missing.sum())} of {int(signal.mask.sum())} sampled tokens; the sampled-token loss needs every one (check that the server reports the realized token, and that teacher and student share a tokenizer)")
-    student_logp = torch.log_softmax(student_logits.float(), dim=-1).gather(-1, completion_ids.clamp_min(0).unsqueeze(-1)).squeeze(-1)
+    student_logp = realized_logprob(student_logits, completion_ids, temperature)
     teacher_logp = torch.where(signal.mask, signal.actual_logprobs, torch.zeros_like(signal.actual_logprobs))
     behaviour = student_logp if rollout_logprobs is None else rollout_logprobs
     advantage = (teacher_logp - torch.where(signal.mask, behaviour, torch.zeros_like(behaviour))).detach()
@@ -199,27 +211,22 @@ class Objective:
         }[self.mode]
 
     def per_token(self, student_logits: torch.Tensor, completion_ids: torch.Tensor, signal: TeacherSignal, rollout_logprobs: torch.Tensor | None = None) -> torch.Tensor:
-        if self.temperature != 1.0:
-            student_logits = student_logits / self.temperature
-            if signal.logits is not None:
-                signal = TeacherSignal(signal.actual_logprobs, signal.mask, signal.token_ids, signal.logprobs, signal.logits / self.temperature)
+        tau = self.temperature  # the kernels divide the logits by it, so no tempered copy of the logits is made here
         if self.mode == "sampled_token":
             weights = None
             if self.position_weighting == "iw_opd":
-                student_logp = torch.log_softmax(student_logits.float(), -1).gather(-1, completion_ids.clamp_min(0).unsqueeze(-1)).squeeze(-1)
-                behaviour = student_logp if rollout_logprobs is None else rollout_logprobs
+                behaviour = realized_logprob(student_logits.detach(), completion_ids, tau) if rollout_logprobs is None else rollout_logprobs
                 gap = torch.where(signal.mask, signal.actual_logprobs - behaviour, torch.zeros_like(behaviour)).detach()
                 weights = iw_opd_weights(gap, signal.mask, self.gamma, self.epsilon)
-            loss = sampled_token_loss(student_logits, completion_ids, signal, rollout_logprobs, weights, self.advantage_clip)
+            loss = sampled_token_loss(student_logits, completion_ids, signal, rollout_logprobs, weights, self.advantage_clip, tau)
         elif self.mode == "student_topk":
-            loss = student_topk_loss(student_logits, signal, self.top_k, self.alpha, self.add_tail, self.pointwise_clip)
+            loss = student_topk_loss(student_logits, signal, self.top_k, self.alpha, self.add_tail, self.pointwise_clip, tau)
         elif self.mode == "teacher_topk":
-            loss = teacher_topk_loss(student_logits, signal, self.alpha, self.add_tail, self.top_k, self.pointwise_clip)
+            loss = teacher_topk_loss(student_logits, signal, self.alpha, self.add_tail, self.top_k, self.pointwise_clip, tau)
         else:
-            loss = full_logits_loss(student_logits, signal, self.alpha, self.pointwise_clip)
+            loss = full_logits_loss(student_logits, signal, self.alpha, self.pointwise_clip, tau)
         if self.is_clip is not None and rollout_logprobs is not None:
-            student_logp = torch.log_softmax(student_logits.float(), -1).gather(-1, completion_ids.clamp_min(0).unsqueeze(-1)).squeeze(-1)
-            loss = importance_clip(loss, student_logp, rollout_logprobs, self.is_clip)
+            loss = importance_clip(loss, realized_logprob(student_logits.detach(), completion_ids, tau), rollout_logprobs, self.is_clip)
         return loss
 
     def __call__(self, student_logits, completion_ids, signal, rollout_logprobs=None) -> torch.Tensor:

@@ -13,6 +13,8 @@ from dataclasses import dataclass
 
 import torch
 
+from . import kernels
+
 
 @dataclass
 class TeacherSignal:
@@ -43,11 +45,11 @@ class TeacherSignal:
         move = lambda t: None if t is None else t.to(device)
         return TeacherSignal(move(self.actual_logprobs), move(self.mask), move(self.token_ids), move(self.logprobs), move(self.logits))
 
-    def logprobs_at(self, token_ids: torch.Tensor) -> torch.Tensor:
-        """Teacher log-probabilities of arbitrary tokens `[B, T, K']`. Exact when dense; otherwise looked up in the
-        sparse slice, `-inf` for a token the teacher did not report."""
+    def logprobs_at(self, token_ids: torch.Tensor, temperature: float = 1.0) -> torch.Tensor:
+        """Teacher log-probabilities of arbitrary tokens `[B, T, K']`. Exact when dense, and then at `temperature`;
+        otherwise looked up in the sparse slice as the teacher reported it, `-inf` for a token it did not report."""
         if self.logits is not None:
-            return torch.log_softmax(self.logits.float(), dim=-1).gather(-1, token_ids.clamp_min(0))
+            return kernels.selected_logprob(self.logits, token_ids.clamp_min(0), temperature)
         if self.token_ids is None:
             raise ValueError("this signal holds only the realized token's log-probability")
         match = token_ids.unsqueeze(-1) == self.token_ids.unsqueeze(-2)  # [B, T, K', K]
@@ -58,12 +60,12 @@ class TeacherSignal:
     @classmethod
     def from_logits(cls, logits: torch.Tensor, completion_ids: torch.Tensor, mask: torch.Tensor, keep_logits: bool = True, top_k: int | None = None) -> "TeacherSignal":
         """Build a signal from a local teacher's logits at the completion positions."""
-        logp = torch.log_softmax(logits.float(), dim=-1)
-        actual = logp.gather(-1, completion_ids.clamp_min(0).unsqueeze(-1)).squeeze(-1)
+        actual = kernels.selected_logprob(logits, completion_ids.clamp_min(0).unsqueeze(-1)).squeeze(-1)
         actual = torch.where(mask, actual, torch.full_like(actual, -math.inf))
         ids = lps = None
-        if top_k:
-            lps, ids = torch.topk(logp, k=min(top_k, logp.shape[-1]), dim=-1)
+        if top_k:  # on the logits, which order as the log-probabilities do
+            ids = torch.topk(logits, k=min(top_k, logits.shape[-1]), dim=-1).indices
+            lps = kernels.selected_logprob(logits, ids)
         return cls(actual_logprobs=actual, mask=mask, token_ids=ids, logprobs=lps, logits=logits if keep_logits else None)
 
     @classmethod

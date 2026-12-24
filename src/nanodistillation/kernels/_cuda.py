@@ -1,0 +1,107 @@
+"""The CUDA build of the kernels: compiled at first use with NVRTC through NVIDIA's `cuda.core`, launched on the
+tensor's device and on PyTorch's current stream for that device.
+
+`cuda.core` (the package `cuda-core`) is an optional dependency. It was chosen over CuPy's `RawModule` because it does
+only what is needed here: it compiles a string with NVRTC and launches the result on addresses, so a tensor is passed
+as `tensor.data_ptr()` with nothing wrapped and nothing copied, and no second array library with its own memory pool
+comes into the process. PyTorch's Linux wheels already depend on the NVRTC library it calls.
+
+Every call below follows the cuda.core documentation and source as read on 24 December 2026:
+`Device(i).set_current()` makes the device's primary context current, which is the context PyTorch uses;
+`Device.create_stream(obj)` wraps an object with the `__cuda_stream__` protocol; `Program(code, "c++", options)
+.compile("cubin").get_kernel(name)`; `launch(stream, LaunchConfig(grid=..., block=...), kernel, *args)`, where a Python
+int is passed as a pointer-sized address and a ctypes scalar as its C type. A launch only queues the kernel. PyTorch
+queues what it does next with these tensors on the same stream, so nothing has to wait here.
+
+This module has not run on a GPU. See the README for what stands in for that.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import threading
+from pathlib import Path
+
+import torch
+
+HERE = Path(__file__).parent
+BLOCK = 256  # threads in a block; ND_BLOCK in nd_cuda.cu
+SUFFIX = {torch.float32: "f32", torch.float64: "f64"}
+NAMES = tuple(f"{kernel}_{suffix}" for kernel in ("nd_dense_divergence", "nd_selected_logprob") for suffix in SUFFIX.values())
+
+_lock = threading.Lock()
+_kernels: dict[int, dict] = {}
+_error: str | None = None
+
+
+def source() -> str:
+    """The translation unit given to NVRTC: nd_cuda.cu with the text of nd_kernels.h in place of each include."""
+    return (HERE / "nd_cuda.cu").read_text().replace('#include "nd_kernels.h"', (HERE / "nd_kernels.h").read_text())
+
+
+class _TorchStream:
+    """For a PyTorch whose streams do not have the `__cuda_stream__` protocol themselves."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def __cuda_stream__(self):
+        return (0, self.stream.cuda_stream)
+
+
+def kernels(index: int):
+    """The compiled kernels for a device, or None when they could not be built; `error()` then says why."""
+    global _error
+    if index not in _kernels and _error is None:
+        with _lock:
+            if index not in _kernels and _error is None:
+                try:
+                    from cuda.core import Device, Program, ProgramOptions
+
+                    with torch.cuda.device(index):  # PyTorch puts its own current device back afterwards
+                        device = Device(index)
+                        device.set_current()
+                        module = Program(source(), code_type="c++", options=ProgramOptions(std="c++17", arch=f"sm_{device.arch}")).compile("cubin")
+                        _kernels[index] = {name: module.get_kernel(name) for name in NAMES}
+                except Exception as error:  # cuda.core missing, no NVRTC, a compile error
+                    _error = f"{type(error).__name__}: {error}"
+    return _kernels.get(index)
+
+
+def error() -> str | None:
+    return _error
+
+
+def _launch(name: str, like: torch.Tensor, rows: int, *arguments) -> None:
+    from cuda.core import Device, LaunchConfig, launch
+
+    if rows == 0:
+        return
+    with torch.cuda.device(like.device):  # PyTorch puts its own current device back afterwards
+        device = Device(like.device.index)
+        device.set_current()
+        current = torch.cuda.current_stream(like.device)
+        stream = device.create_stream(current if hasattr(current, "__cuda_stream__") else _TorchStream(current))
+        launch(stream, LaunchConfig(grid=rows, block=BLOCK), kernels(like.device.index)[name], *arguments)
+
+
+def _address(tensor) -> int:
+    return 0 if tensor is None else tensor.data_ptr()
+
+
+def dense(s, t, g, alpha: float, cap: float | None, inv_temp: float, want_grad: bool):
+    """Loss `[N]`, or with `want_grad` the gradient `[N, V]` for upstream gradients `g [N]`. Contiguous CUDA tensors."""
+    n, v = s.shape
+    out = torch.empty((n, v) if want_grad else (n,), dtype=s.dtype, device=s.device)
+    loss, grad = (0, out.data_ptr()) if want_grad else (out.data_ptr(), 0)
+    _launch(f"nd_dense_divergence_{SUFFIX[s.dtype]}", s, n, s.data_ptr(), t.data_ptr(), _address(g), loss, grad, ctypes.c_int64(v), ctypes.c_double(alpha), ctypes.c_double(cap or 0.0), ctypes.c_int32(cap is not None), ctypes.c_double(inv_temp))
+    return out
+
+
+def selected(s, ids, g, inv_temp: float, want_grad: bool):
+    """Log-probabilities `[N, K]`, or with `want_grad` the gradient `[N, V]` for upstream gradients `g [N, K]`."""
+    (n, v), k = s.shape, ids.shape[1]
+    out = torch.empty((n, v) if want_grad else (n, k), dtype=s.dtype, device=s.device)
+    logp, grad = (0, out.data_ptr()) if want_grad else (out.data_ptr(), 0)
+    _launch(f"nd_selected_logprob_{SUFFIX[s.dtype]}", s, n, s.data_ptr(), ids.data_ptr(), _address(g), logp, grad, ctypes.c_int64(v), ctypes.c_int64(k), ctypes.c_double(inv_temp))
+    return out

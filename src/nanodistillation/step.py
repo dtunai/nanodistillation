@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import torch
 
+from . import kernels
 from .backends.base import Rollouts
 from .backends.local import LocalModel, completion_logits
 from .methods import Method
@@ -157,7 +158,7 @@ def distill_step(
     loss = method.objective(student_logits, targets, signal, rollout_logprobs)
 
     with torch.no_grad():
-        student_logp = torch.log_softmax(student_logits.float(), -1).gather(-1, targets.unsqueeze(-1)).squeeze(-1)
+        student_logp = kernels.selected_logprob(student_logits, targets.unsqueeze(-1)).squeeze(-1)
         known = mask & torch.isfinite(signal.actual_logprobs)
         count = known.sum().clamp_min(1)
         metrics.update(

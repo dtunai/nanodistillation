@@ -6,6 +6,7 @@ import contextlib
 
 import torch
 
+from .. import kernels
 from ..signals import TeacherSignal
 from .base import Rollouts
 
@@ -134,7 +135,7 @@ class LocalModel:
             for b, seq in enumerate(candidate_ids):
                 for t, pos in enumerate(seq):
                     ids[b, t, : len(pos)] = torch.tensor(pos, device=logits.device)
-            lps = torch.log_softmax(logits.float(), -1).gather(-1, ids.clamp_min(0))
+            lps = kernels.selected_logprob(logits, ids.clamp_min(0))
             lps = torch.where(ids >= 0, lps, torch.full_like(lps, float("-inf")))
             signal = TeacherSignal(signal.actual_logprobs, signal.mask, ids, lps, None)
         return signal
