@@ -1,4 +1,6 @@
-# nanodistillation
+<p align="center">
+  <img src="https://raw.githubusercontent.com/dtunai/nanodistillation/main/assets/banner.svg" alt="nanodistillation: on-policy distillation and self-distillation for language models" width="100%">
+</p>
 
 A training framework for on-policy distillation and self-distillation of language models. One step, many methods,
 with Hugging Face TRL, vLLM and SGLang.
