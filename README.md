@@ -9,6 +9,12 @@
   <img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue" alt="Python 3.11, 3.12, 3.13">
 </p>
 
+<p align="center">
+  <a href="https://github.com/dtunai/nanodistillation/blob/main/assets/nanodistillation.mp4">
+    <img src="https://raw.githubusercontent.com/dtunai/nanodistillation/main/assets/nanodistillation.gif" alt="One training step on a small example, then how opd, mopd, sdft, sdpo and opsd are wired" width="640">
+  </a>
+</p>
+
 A training framework for on-policy distillation and self-distillation of language models. One step, many methods,
 with Hugging Face TRL, vLLM, SGLang and Tinker.
 
