@@ -218,7 +218,7 @@ CUDA kernel benchmarks live in [examples/](https://github.com/dtunai/nanodistill
 - [Tinker](https://github.com/dtunai/nanodistillation/blob/main/docs/tinker.md): a teacher and a student on Tinker
 - [Kernels](https://github.com/dtunai/nanodistillation/blob/main/docs/kernels.md): the C and CUDA kernels and how they are built
 - [Models](https://github.com/dtunai/nanodistillation/blob/main/docs/models.md): Qwen 4 and Inkling 2 as teachers and students
-- [Next to other libraries](https://github.com/dtunai/nanodistillation/blob/main/docs/comparisons.md): Miles and Hugging Face TRL
+- [Next to other libraries](https://github.com/dtunai/nanodistillation/blob/main/docs/comparisons.md): Miles, NVIDIA NeMo RL and Hugging Face TRL
 - [Testing](https://github.com/dtunai/nanodistillation/blob/main/docs/testing.md): what the suite holds the library to, and the GPU tests
 - [Roadmap](https://github.com/dtunai/nanodistillation/blob/main/docs/roadmap.md) and [layout](https://github.com/dtunai/nanodistillation/blob/main/docs/layout.md) of the source
 

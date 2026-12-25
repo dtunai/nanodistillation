@@ -4,7 +4,7 @@ The parts of a complete framework for this family of methods, and where this ver
 
 | Part | Here |
 |---|---|
-| Rollout source: live, stale, cached or mixed samples | Partly. Live samples from this process or a server; samples drawn elsewhere can be passed in. No weight-version tags, no mixing with a dataset. |
+| Rollout source: live, stale, cached or mixed samples | Partly. Live samples from this process or a served SGLang/vLLM sampler (with optional `WeightSync` every N steps); samples drawn elsewhere can be passed in. No mixing with a static dataset. |
 | Context builder: a student view and a teacher view | Yes: `SameContext`, `PrivilegedContext`, `Reprompt`. |
 | Scorer protocol with local, vLLM, SGLang and Tinker backends | Yes. No hidden states or routed experts in the record. |
 | Router and aggregator | Partly. One teacher per row, with a default. No per-token weights, no domain normalisation, no random-subset scoring. |

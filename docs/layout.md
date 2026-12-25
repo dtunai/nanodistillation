@@ -4,6 +4,7 @@
 src/nanodistillation/
   __init__.py       the public names: get, available, register, distill_step, Method, Objective, ...
   step.py           distill_step: sample, score, compare; prepare and ask_teacher, its two halves
+  sync.py           WeightSync and sync_weights: optional SGLang/vLLM weight sync for served rollouts
   distributed.py    DDP, FSDP, DeepSpeed, torch.compile and device_map helpers
   signals.py        TeacherSignal: what a teacher says about a batch, dense or sparse
   methods/          the recipes, grouped by who the teacher is

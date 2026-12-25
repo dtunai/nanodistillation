@@ -41,6 +41,19 @@ CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun --nproc_per_node=4 examples/opd_served_tea
   --method opd_topk
 ```
 
+Optional: offload student rollout generation to a dedicated SGLang/vLLM server with automatic weight sync every step:
+
+```bash
+SGLANG_ADMIN_API_KEY=sync-secret CUDA_VISIBLE_DEVICES=2 python -m sglang.launch_server \
+  --model-path Qwen/Qwen3-1.7B --port 30001
+
+CUDA_VISIBLE_DEVICES=0 python examples/opd_served_teacher.py \
+  --student Qwen/Qwen3-1.7B \
+  --backend sglang --teacher-url http://localhost:30000 \
+  --sampler-url http://localhost:30001 --sampler-backend sglang \
+  --sampler-admin-api-key sync-secret --sync-sampler-steps 1
+```
+
 ### 2. Local GPU teacher (`gkd` full-vocabulary distillation with CUDA kernels)
 
 Automatically places the student on `cuda:0` and the teacher on `cuda:1` when 2+ GPUs are visible:

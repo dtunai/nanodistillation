@@ -23,6 +23,18 @@ Or with FSDP:
     torchrun --nproc_per_node=4 examples/opd_served_teacher.py \
         --student Qwen/Qwen3-8B --backend sglang --teacher-url http://localhost:30000 \
         --fsdp "full_shard auto_wrap"
+
+Optional fast served rollouts + automatic weight sync (student sampled from a dedicated SGLang/vLLM server instead
+of Hugging Face `model.generate`, with weights synced every `--sync-sampler-steps` steps):
+
+    # Dedicated student rollout server (SGLang with admin key for weight reload)
+    SGLANG_ADMIN_API_KEY=sync-secret CUDA_VISIBLE_DEVICES=2 python -m sglang.launch_server \
+        --model-path Qwen/Qwen3-1.7B --port 30001
+
+    CUDA_VISIBLE_DEVICES=0 python examples/opd_served_teacher.py \
+        --student Qwen/Qwen3-1.7B --backend sglang --teacher-url http://localhost:30000 \
+        --sampler-url http://localhost:30001 --sampler-backend sglang \
+        --sampler-admin-api-key sync-secret --sync-sampler-steps 1
 """
 
 from __future__ import annotations
@@ -34,7 +46,7 @@ from datasets import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer, TrainingArguments
 
 import nanodistillation as nd
-from nanodistillation import NanoDistillationTrainer
+from nanodistillation import NanoDistillationTrainer, WeightSync
 from nanodistillation.backends import SGLangServer, VLLMServer
 from nanodistillation.distributed import dist_info
 
@@ -47,6 +59,34 @@ def parse_args() -> argparse.Namespace:
         "--teacher-url",
         default="http://localhost:30000",
         help="Teacher server base URL, or comma-separated URLs assigned round-robin across local ranks.",
+    )
+    parser.add_argument(
+        "--sampler-url",
+        default=None,
+        help="Optional served student rollout URL (or comma-separated URLs) for fast SGLang/vLLM generation.",
+    )
+    parser.add_argument("--sampler-backend", choices=("sglang", "vllm"), default="sglang")
+    parser.add_argument(
+        "--sampler-admin-api-key",
+        default=None,
+        help="Admin API key for SGLang /update_weights_from_disk (`SGLANG_ADMIN_API_KEY` on the server).",
+    )
+    parser.add_argument(
+        "--sync-sampler-steps",
+        type=int,
+        default=1,
+        help="Optimizer steps between syncing student weights to --sampler-url (used only when --sampler-url is set).",
+    )
+    parser.add_argument(
+        "--sync-mode",
+        choices=("auto", "disk", "lora", "nccl"),
+        default="auto",
+        help="Weight-sync transport for --sampler-url.",
+    )
+    parser.add_argument(
+        "--sync-staging-dir",
+        default=None,
+        help="Optional shared directory for disk/lora weight sync (defaults to /dev/shm when writable).",
     )
     parser.add_argument(
         "--method",
@@ -108,6 +148,23 @@ def main() -> None:
     teacher_url = urls[local_rank % len(urls)]
     teacher = SGLangServer(teacher_url) if args.backend == "sglang" else VLLMServer(teacher_url)
 
+    sampler = None
+    sampler_sync = None
+    if args.sampler_url:
+        sampler_urls = [u.strip() for u in args.sampler_url.split(",") if u.strip()]
+        sampler_url = sampler_urls[local_rank % len(sampler_urls)]
+        sampler = (
+            SGLangServer(sampler_url, admin_api_key=args.sampler_admin_api_key)
+            if args.sampler_backend == "sglang"
+            else VLLMServer(sampler_url)
+        )
+        sampler_sync = WeightSync(
+            sampler,
+            mode=args.sync_mode,
+            sync_steps=args.sync_sampler_steps,
+            staging_dir=args.sync_staging_dir,
+        )
+
     dataset = load_prompts(args.dataset, args.dataset_config or None, args.split, args.max_samples)
 
     training_args = TrainingArguments(
@@ -143,16 +200,22 @@ def main() -> None:
         tokenizer,
         nd.get(args.method),
         teacher=teacher,
+        sampler=sampler,
+        sampler_sync=sampler_sync,
         max_prompt_length=args.max_prompt_length,
         max_completion_length=args.max_completion_length,
         temperature=args.temperature,
         num_generations=args.num_generations,
     )
-    trainer.train()
-    # Call save_model on every rank so FSDP/DeepSpeed collective state_dict gathers do not deadlock.
-    trainer.save_model(args.output_dir)
-    if rank == 0:
-        tokenizer.save_pretrained(args.output_dir)
+    try:
+        trainer.train()
+        # Call save_model on every rank so FSDP/DeepSpeed collective state_dict gathers do not deadlock.
+        trainer.save_model(args.output_dir)
+        if rank == 0:
+            tokenizer.save_pretrained(args.output_dir)
+    finally:
+        if sampler_sync is not None:
+            sampler_sync.close()
 
 
 if __name__ == "__main__":

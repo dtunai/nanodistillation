@@ -29,7 +29,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 
 from ..signals import TeacherSignal
-from .http import post_json
+from .http import post_control, post_json
 from .protocols import Rollouts
 
 
@@ -147,7 +147,7 @@ class SGLangServer:
     def update_weights_from_disk(self, model_path: str, **extra) -> dict:
         """Ask the server to reload weights of the same architecture from a path it can read. Fields as in SGLang's
         `UpdateWeightFromDiskReqInput`. Sent with the admin key."""
-        return post_json(
+        return post_control(
             f"{self.base_url}/update_weights_from_disk",
             {"model_path": model_path, **extra},
             self.timeout,
@@ -155,9 +155,23 @@ class SGLangServer:
         )
 
     def load_lora_adapter(self, lora_name: str, lora_path: str) -> dict:
-        return post_json(
+        """Load a LoRA adapter from `lora_path` under `lora_name` (SGLang's `/load_lora_adapter`)."""
+        return post_control(
             f"{self.base_url}/load_lora_adapter",
             {"lora_name": lora_name, "lora_path": lora_path},
             self.timeout,
             self.headers,
         )
+
+    def unload_lora_adapter(self, lora_name: str) -> dict:
+        """Unload a previously loaded LoRA adapter (SGLang's `/unload_lora_adapter`)."""
+        return post_control(
+            f"{self.base_url}/unload_lora_adapter",
+            {"lora_name": lora_name},
+            self.timeout,
+            self.headers,
+        )
+
+    def flush_cache(self) -> dict:
+        """Flush SGLang's RadixAttention KV cache (SGLang's `/flush_cache`)."""
+        return post_control(f"{self.base_url}/flush_cache", {}, self.timeout, self.headers)

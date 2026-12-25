@@ -46,3 +46,38 @@ A distillation loss compares the student's own log-probability with the teacher'
 ones only when they are the model's own, or when the samples were drawn at temperature 1 without top-k or top-p,
 where the two are the same number. Otherwise it takes the student's from its own forward pass. TRL's trainers want
 the other kind: `rollout_func` warns when a sampler reports the model's own for samples drawn at another temperature.
+
+## Optional weight sync for served student rollouts
+
+By default the student samples in this process (`LocalModel`). To offload rollout generation to a dedicated SGLang or
+vLLM server and keep its weights on-policy, pass `sampler=` together with `sync_sampler_steps=1` (or a custom
+`WeightSync`):
+
+```python
+from nanodistillation import NanoDistillationTrainer, WeightSync
+from nanodistillation.backends import SGLangServer
+
+sampler = SGLangServer("http://localhost:30001", admin_api_key="...")
+trainer = NanoDistillationTrainer(
+    student,
+    training_args,
+    dataset,
+    tokenizer,
+    "opd_topk",
+    teacher=SGLangServer("http://localhost:30000"),
+    sampler=sampler,
+    sync_sampler_steps=1,
+)
+```
+
+- **`mode="disk"`** (default for full-weight `SGLangServer`): saves to `/dev/shm` (or `staging_dir`) and calls
+  `/update_weights_from_disk` (server needs `SGLANG_ADMIN_API_KEY`).
+- **`mode="lora"`** (default for PEFT/LoRA models on SGLang or vLLM): saves only the adapter and hot-swaps via
+  `/load_lora_adapter` (SGLang) or `/v1/load_lora_adapter` + `/reset_prefix_cache` (vLLM with
+  `VLLM_ALLOW_RUNTIME_LORA_UPDATING=True`).
+- **`mode="nccl"`** (default for full-weight `VLLMServer`): streams tensors GPU-to-GPU via vLLM's NCCL weight-transfer
+  engine (optional `trl` + `vllm`, server started with `--weight-transfer-config '{"backend": "nccl"}'`).
+
+In hand-written loops, call `nd.sync_weights(student, sampler)` or `syncer.step(student, step)`. Under DDP, FSDP and
+DeepSpeed, sharded parameters are gathered across ranks, only owning ranks issue server updates, and a distributed
+barrier holds sampling until reload finishes.

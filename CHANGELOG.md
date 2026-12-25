@@ -25,6 +25,7 @@ a minor version may change the API.
 - `SGLangServer(admin_api_key=...)` for `update_weights_from_disk`, which SGLang answers only with its admin key.
 - Multi-GPU training support (`distributed.py`): DDP, FSDP (v1 and v2), DeepSpeed and `device_map="auto"` unwrapping and device placement for `distill_step`, `LocalModel`, `SelfTeacher` (`device=` / `NanoDistillationTrainer(..., teacher_device=...)`) and `NanoDistillationTrainer`; deadlock-safe zero-loss forward pass when a distributed rank keeps no rows; KV-cached generation with `gradient_checkpointing=True`; per-device CUDA kernel error tracking and active-device probing.
 - Real GPU examples in `examples/`: `opd_served_teacher.py` (SGLang/vLLM, 1 GPU or `torchrun` DDP/FSDP), `distill_local_gpu.py` (1 GPU, 2 GPUs, `device_map="auto"` or DDP), `self_distill_gpu.py` (`sdft`, `opsd`, `sdpo` on 1+ GPUs), and a CUDA GPU kernel benchmark in `bench_kernels.py`.
+- Optional lightweight weight sync (`WeightSync`, `sync_weights`, `NanoDistillationTrainer(..., sync_sampler_steps=..., sampler_sync=...)`) to keep a served `SGLangServer` (`disk` / `lora`) or `VLLMServer` (`lora` / `nccl`) rollout server on-policy across single-GPU and multi-GPU (DDP/FSDP/DeepSpeed) runs; added `unload_lora_adapter` and `flush_cache` to `SGLangServer`, and `load_lora_adapter`, `unload_lora_adapter` and `reset_prefix_cache` to `VLLMServer`.
 
 ### Fixed
 

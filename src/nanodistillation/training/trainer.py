@@ -17,6 +17,7 @@ from ..backends import ServerError, check_tokenizer
 from ..distributed import model_input_device
 from ..methods import Method
 from ..step import distill_step
+from ..sync import WeightSync
 from ..teachers import Router, SelfTeacher
 
 
@@ -63,6 +64,28 @@ class _TeacherSync(TrainerCallback):
             teacher.step(student, state.global_step)
 
 
+class _SamplerSync(TrainerCallback):
+    def __init__(self, trainer, owns_syncer: bool):
+        self.trainer = trainer
+        self.owns_syncer = owns_syncer
+
+    def on_train_begin(self, args, state, control, **kwargs):
+        syncer = self.trainer.sampler_sync
+        if syncer is not None and syncer.sync_on_start:
+            student = getattr(self.trainer, "model_wrapped", None) or self.trainer.model
+            syncer.sync(student, accelerator=self.trainer.accelerator)
+
+    def on_step_end(self, args, state, control, **kwargs):
+        syncer = self.trainer.sampler_sync
+        if syncer is not None:
+            student = getattr(self.trainer, "model_wrapped", None) or self.trainer.model
+            syncer.step(student, state.global_step, accelerator=self.trainer.accelerator)
+
+    def on_train_end(self, args, state, control, **kwargs):
+        if self.owns_syncer and self.trainer.sampler_sync is not None:
+            self.trainer.sampler_sync.close()
+
+
 class NanoDistillationTrainer(Trainer):
     """Trains `model` with an on-policy distillation method.
 
@@ -77,6 +100,10 @@ class NanoDistillationTrainer(Trainer):
         distributed runs). A difference is an error; a server that cannot be asked is a warning.
     teacher_device: optional device for a frozen or moving-average `SelfTeacher` copy (for example `"cuda:1"` to hold
         the self-teacher on a second GPU).
+    sync_sampler_steps: optional interval (in optimizer steps) for pushing updated student weights to a served
+        `sampler` (`SGLangServer` or `VLLMServer`). Off by default (`None`).
+    sampler_sync: optional `WeightSync` instance for custom weight-sync settings (`mode`, `staging_dir`, `lora_name`,
+        `sync_on_start`, multiple servers). Overrides `sync_sampler_steps`.
     """
 
     def __init__(
@@ -101,6 +128,8 @@ class NanoDistillationTrainer(Trainer):
         teacher_chat_template_kwargs: dict | None = None,
         check_teacher_tokenizer: bool = True,
         teacher_device=None,
+        sync_sampler_steps: int | None = None,
+        sampler_sync: WeightSync | None = None,
         **kwargs,
     ):
         args.remove_unused_columns = False  # the step needs the dataset's own columns, not model inputs
@@ -174,6 +203,17 @@ class NanoDistillationTrainer(Trainer):
                     )
         self._distill_metrics = defaultdict(list)
         self.add_callback(_TeacherSync(self))
+        if sampler_sync is not None and sampler is None:
+            raise ValueError("sampler_sync requires a served sampler")
+        if sync_sampler_steps is not None and sampler is None:
+            raise ValueError("sync_sampler_steps requires a served sampler (SGLangServer or VLLMServer)")
+        owns_syncer = False
+        if sampler_sync is None and sync_sampler_steps is not None:
+            sampler_sync = WeightSync(sampler, sync_steps=sync_sampler_steps)
+            owns_syncer = True
+        self.sampler_sync = sampler_sync
+        if self.sampler_sync is not None:
+            self.add_callback(_SamplerSync(self, owns_syncer=owns_syncer))
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         if isinstance(self.teacher, SelfTeacher) and self.teacher.kind == "live":

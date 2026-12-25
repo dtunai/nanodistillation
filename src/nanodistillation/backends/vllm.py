@@ -23,7 +23,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 
 from ..signals import TeacherSignal
-from .http import ServerError, get_json, post_json
+from .http import ServerError, get_json, post_control, post_json
 from .protocols import Rollouts
 
 
@@ -130,3 +130,21 @@ class VLLMServer:
                 seq_actual.append(-math.inf if real is None or math.isnan(real["logprob"]) else real["logprob"])
             ids.append(seq_ids), lps.append(seq_lps), actual.append(seq_actual)
         return TeacherSignal.from_lists(ids, lps, actual)
+
+    def load_lora_adapter(self, lora_name: str, lora_path: str, *, load_inplace: bool = True) -> dict:
+        """Load or replace a LoRA adapter at runtime (vLLM's `/v1/load_lora_adapter`; requires
+        `VLLM_ALLOW_RUNTIME_LORA_UPDATING=True` and `--enable-lora` on the server)."""
+        payload: dict = {"lora_name": lora_name, "lora_path": lora_path}
+        if load_inplace:
+            payload["load_inplace"] = True
+        return post_control(f"{self.base_url}/v1/load_lora_adapter", payload, self.timeout, self.headers)
+
+    def unload_lora_adapter(self, lora_name: str) -> dict:
+        """Unload a previously loaded LoRA adapter (vLLM's `/v1/unload_lora_adapter`)."""
+        return post_control(
+            f"{self.base_url}/v1/unload_lora_adapter", {"lora_name": lora_name}, self.timeout, self.headers
+        )
+
+    def reset_prefix_cache(self) -> dict:
+        """Reset vLLM's automatic prefix cache after weights change (vLLM's `/reset_prefix_cache`)."""
+        return post_control(f"{self.base_url}/reset_prefix_cache", {}, self.timeout, self.headers)

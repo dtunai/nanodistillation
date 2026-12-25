@@ -10,6 +10,7 @@ from .methods import Method, available, get, register, unregister
 from .objectives import Objective
 from .signals import TeacherSignal
 from .step import distill_step, encode_prompt
+from .sync import WeightSync, sync_weights
 from .teachers import PrivilegedContext, Reprompt, Router, SameContext, SelfTeacher
 
 try:
@@ -25,12 +26,14 @@ __all__ = [
     "SameContext",
     "SelfTeacher",
     "TeacherSignal",
+    "WeightSync",
     "available",
     "distill_step",
     "encode_prompt",
     "get",
     "methods",
     "register",
+    "sync_weights",
     "unregister",
     "__version__",
 ]

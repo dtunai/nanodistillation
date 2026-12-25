@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import torch
 
@@ -39,6 +40,7 @@ class FakeServer:
         self.sglang_original_logprobs = sglang_original_logprobs
         self.name, self.tokenizer = name, tokenizer  # with a tokenizer the server also answers `/tokenize`
         self.requests: list[tuple[str, dict]] = []
+        self.loaded_loras: dict[str, str] = {}
         self._lock = threading.Lock()
         outer = self
 
@@ -80,8 +82,23 @@ class FakeServer:
                                     "max_model_len": getattr(outer.local.model.config, "max_position_embeddings", 0),
                                 },
                             )
-                        if self.path in ("/update_weights_from_disk", "/load_lora_adapter"):
+                        if self.path == "/update_weights_from_disk":
+                            reloaded = outer._reload_from_disk(payload.get("model_path"))
+                            return self._send(
+                                200,
+                                {
+                                    "success": True,
+                                    "message": "reloaded from disk" if reloaded else "accepted by the fake server",
+                                },
+                            )
+                        if self.path in ("/load_lora_adapter", "/v1/load_lora_adapter"):
+                            outer.loaded_loras[payload["lora_name"]] = payload["lora_path"]
                             return self._send(200, {"success": True, "message": "accepted by the fake server"})
+                        if self.path in ("/unload_lora_adapter", "/v1/unload_lora_adapter"):
+                            outer.loaded_loras.pop(payload["lora_name"], None)
+                            return self._send(200, {"success": True, "message": "accepted by the fake server"})
+                        if self.path in ("/flush_cache", "/reset_prefix_cache"):
+                            return self._send(200, {"success": True})
                 except ValueError as error:
                     return self._send(400, {"error": str(error)})
                 except Exception as error:  # a fake server should say what went wrong instead of dropping the line
@@ -113,6 +130,30 @@ class FakeServer:
 
     def __exit__(self, *exc):
         self.stop()
+
+    def _reload_from_disk(self, model_path: str | None) -> bool:
+        """When `model_path` is a saved HF directory, load its weights into the served model so weight-sync tests
+        exercise real parameter updates."""
+        if not model_path:
+            return False
+        directory = Path(model_path)
+        if not directory.is_dir():
+            return False
+        safetensors = directory / "model.safetensors"
+        bin_file = directory / "pytorch_model.bin"
+        if safetensors.is_file():
+            from safetensors.torch import load_file
+
+            state = load_file(str(safetensors), device="cpu")
+        elif bin_file.is_file():
+            state = torch.load(str(bin_file), map_location="cpu", weights_only=True)
+        else:
+            return False
+        # Re-tie weights when a checkpoint saved tied embeddings once (e.g., lm_head.weight tied to wte.weight).
+        self.local.model.load_state_dict(state, strict=False)
+        if hasattr(self.local.model, "tie_weights"):
+            self.local.model.tie_weights()
+        return True
 
     @torch.no_grad()
     def _position_logprobs(self, sequence: list[int], temperature: float = 1.0) -> torch.Tensor:
