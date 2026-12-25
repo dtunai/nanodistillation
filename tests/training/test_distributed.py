@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 import tempfile
+import warnings
 
 import pytest
 import torch
@@ -16,9 +18,18 @@ from transformers import TrainingArguments
 import nanodistillation as nd
 from conftest import EOS, PAD, make_model, make_tokenizer
 from nanodistillation import NanoDistillationTrainer, SelfTeacher
+from nanodistillation import distributed as dist_utils
 from nanodistillation.backends import LocalModel, SGLangServer
 from nanodistillation.backends.local import completion_logits
-from nanodistillation.distributed import full_param_tensor, model_input_device, unwrap_model
+from nanodistillation.distributed import (
+    full_param_tensor,
+    full_params_context,
+    inference_context,
+    is_zero3,
+    model_input_device,
+    needs_synced_gpus,
+    unwrap_model,
+)
 from nanodistillation.step import end_token_ids
 from nanodistillation.testing import FakeServer
 
@@ -133,6 +144,96 @@ def test_completion_logits_uses_logits_device(student):
     logits, targets, mask = completion_logits(student, [[2, 5, 9], [2, 7]], [[3, 4], [6]], PAD)
     assert targets.device == logits.device
     assert mask.device == logits.device
+
+
+def test_fsdp1_context_distinguishes_inference_from_full_params(student, monkeypatch):
+    calls = []
+
+    class FakeFSDP1:
+        def __init__(self, inner):
+            self.module = inner
+
+        @classmethod
+        @contextlib.contextmanager
+        def summon_full_params(cls, module, *, writeback=True, recurse=True):
+            calls.append((writeback, recurse))
+            yield
+
+    monkeypatch.setattr(dist_utils, "_FSDP1", FakeFSDP1)
+    monkeypatch.setattr(torch.distributed, "is_available", lambda: True)
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda: 2)
+
+    wrapped = FakeFSDP1(student)
+    assert needs_synced_gpus(wrapped) is True
+
+    with inference_context(wrapped) as unwrapped:
+        assert unwrapped is student
+    with full_params_context(wrapped) as unwrapped:
+        assert unwrapped is student
+    assert calls == [(False, False), (False, True)]
+
+
+def test_zero3_detection_and_synced_gpus(student, monkeypatch):
+    class DeepSpeedEngine:
+        def __init__(self, inner, stage):
+            self.module = inner
+            self._stage = stage
+
+        def zero_optimization_stage(self):
+            return self._stage
+
+    monkeypatch.setattr(torch.distributed, "is_available", lambda: True)
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda: 2)
+
+    z2 = DeepSpeedEngine(student, 2)
+    z3 = DeepSpeedEngine(student, 3)
+    assert is_zero3(z2) is False
+    assert needs_synced_gpus(z2) is False
+    assert is_zero3(z3) is True
+    assert needs_synced_gpus(z3) is True
+
+
+def test_trainer_disables_legacy_dataparallel_and_resets_batch_size(student, tokenizer, rows, tmp_path, monkeypatch):
+    args = TrainingArguments(
+        output_dir=str(tmp_path),
+        max_steps=1,
+        per_device_train_batch_size=2,
+        save_strategy="no",
+        report_to=[],
+        use_cpu=True,
+        disable_tqdm=True,
+    )
+    # Trigger _setup_devices first, then simulate a 2-GPU single-process launch where Trainer would use DataParallel.
+    _ = args.n_gpu
+    args._n_gpu = 2
+    assert args.train_batch_size == 4
+
+    with pytest.warns(RuntimeWarning, match="DataParallel is disabled"):
+        trainer = NanoDistillationTrainer(student, args, rows, tokenizer, "sdft", max_completion_length=4)
+    assert trainer.args.n_gpu == 1
+    assert trainer._train_batch_size == 2
+
+    # When a teacher intentionally lives on another device, DataParallel is disabled silently without a warning.
+    args2 = TrainingArguments(
+        output_dir=str(tmp_path / "split"),
+        max_steps=1,
+        per_device_train_batch_size=2,
+        save_strategy="no",
+        report_to=[],
+        use_cpu=True,
+        disable_tqdm=True,
+    )
+    _ = args2.n_gpu
+    args2._n_gpu = 2
+    monkeypatch.setattr("nanodistillation.training.trainer._teacher_on_other_device", lambda teacher, dev: True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        trainer2 = NanoDistillationTrainer(student, args2, rows, tokenizer, "sdft", max_completion_length=4)
+    assert trainer2.args.n_gpu == 1
+    assert trainer2._train_batch_size == 2
+    assert not [w for w in caught if "DataParallel" in str(w.message)]
 
 
 def _ddp_step_worker(rank: int, world_size: int, port: int, result_dir: str):
@@ -265,6 +366,7 @@ def _ddp_trainer_worker(rank: int, world_size: int, port: int, server_url: str, 
             max_completion_length=4,
         )
         trainer_srv.train()
+        trainer_srv.save_model(os.path.join(result_dir, "saved_srv"))
         torch.save(
             [p.detach().clone() for p in student_srv.parameters()],
             os.path.join(result_dir, f"srv_{rank}.pt"),

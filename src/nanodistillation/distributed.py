@@ -73,8 +73,8 @@ def is_distributed_wrapped(model) -> bool:
 
 def needs_synced_gpus(model) -> bool:
     """Whether `model.generate` must pass `synced_gpus=True` so ranks whose parameters are sharded per-step
-    (FSDP2 or DeepSpeed ZeRO-3) stay in lockstep when sequences end at different lengths."""
-    if not (is_fsdp2(model) or is_zero3(model)):
+    (FSDP v1/v2 or DeepSpeed ZeRO-3) stay in lockstep when sequences end at different lengths."""
+    if not (is_fsdp1(model) or is_fsdp2(model) or is_zero3(model)):
         return False
     return (
         torch.distributed.is_available()
@@ -87,12 +87,34 @@ def needs_synced_gpus(model) -> bool:
 def inference_context(model):
     """Yield an unwrapped model ready for `.generate()` or no-grad scoring.
 
-    For DDP this peels the wrapper so inference does not touch DDP hooks; for FSDP v1 it summons full unsharded
-    parameters for the block without writeback.
+    For DDP this peels the wrapper so inference does not touch DDP hooks. For FSDP v1 it summons only the root
+    module's parameters (`recurse=False`, as TRL does) so nested `auto_wrap` FSDP layers run their own forward
+    unshard/reshard hooks without conflicting with `SUMMON_FULL_PARAMS`.
+    """
+    current = _strip_compile(model)
+    if _FSDP1 is not None and isinstance(current, _FSDP1):
+        with _FSDP1.summon_full_params(current, writeback=False, recurse=False):
+            yield unwrap_model(current)
+        return
+    yield unwrap_model(model)
+
+
+@contextlib.contextmanager
+def full_params_context(model):
+    """Yield an unwrapped model with every parameter materialized for reading (for example, an EMA update), without
+    running `.forward()`.
+
+    Summons all nested parameters (`recurse=True`) under FSDP v1 and gathers ZeRO-3 parameters under DeepSpeed.
     """
     current = _strip_compile(model)
     if _FSDP1 is not None and isinstance(current, _FSDP1):
         with _FSDP1.summon_full_params(current, writeback=False, recurse=True):
+            yield unwrap_model(current)
+        return
+    if is_zero3(current):
+        import deepspeed
+
+        with deepspeed.zero.GatheredParameters(list(current.parameters()), modifier_rank=None):
             yield unwrap_model(current)
         return
     yield unwrap_model(model)

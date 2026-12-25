@@ -97,7 +97,10 @@ def main() -> None:
     if not torch.cuda.is_available():
         raise SystemExit("CUDA GPU not detected. Run this example on a machine with NVIDIA GPU(s).")
     rank, local_rank, world_size = dist_info()
-    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    use_bf16 = torch.cuda.is_bf16_supported()
+    # With fp16=True (GPUs without bfloat16), keep trainable student weights in float32 for GradScaler.
+    student_dtype = torch.bfloat16 if use_bf16 else torch.float32
+    teacher_dtype = torch.bfloat16 if use_bf16 else torch.float16
 
     tokenizer = AutoTokenizer.from_pretrained(args.student, trust_remote_code=args.trust_remote_code)
     if tokenizer.pad_token_id is None:
@@ -114,8 +117,8 @@ def main() -> None:
     if student_device is None and world_size == 1:
         student_device = "cuda:0"
 
-    student = load_model(args.student, dtype, student_device, args.trust_remote_code)
-    teacher_model = load_model(args.teacher, dtype, teacher_device, args.trust_remote_code)
+    student = load_model(args.student, student_dtype, student_device, args.trust_remote_code)
+    teacher_model = load_model(args.teacher, teacher_dtype, teacher_device, args.trust_remote_code)
     teacher_model.requires_grad_(False).eval()
     teacher = LocalModel(teacher_model, tokenizer.pad_token_id, end_token_ids(tokenizer, teacher_model))
 
@@ -129,8 +132,8 @@ def main() -> None:
         learning_rate=args.lr,
         lr_scheduler_type="cosine",
         warmup_steps=max(args.max_steps // 20, 1),
-        bf16=dtype == torch.bfloat16,
-        fp16=dtype == torch.float16,
+        bf16=use_bf16,
+        fp16=not use_bf16,
         gradient_checkpointing=args.gradient_checkpointing,
         ddp_find_unused_parameters=False,
         logging_steps=1,
@@ -157,8 +160,9 @@ def main() -> None:
         temperature=args.temperature,
     )
     trainer.train()
+    # Call save_model on every rank so collective state_dict gathers (FSDP/DeepSpeed) do not deadlock.
+    trainer.save_model(args.output_dir)
     if rank == 0:
-        trainer.save_model(args.output_dir)
         tokenizer.save_pretrained(args.output_dir)
 
 

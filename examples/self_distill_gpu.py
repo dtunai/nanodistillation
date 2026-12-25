@@ -16,7 +16,7 @@ Multi-GPU DDP (`sdpo` with 4 sibling generations per prompt):
     torchrun --nproc_per_node=4 examples/self_distill_gpu.py \
         --model Qwen/Qwen3-1.7B --method sdpo --num-generations 4
 
-Multi-GPU FSDP:
+Multi-GPU FSDP (pass `--teacher-device cpu` if an unsharded self-teacher copy does not fit on one GPU):
 
     torchrun --nproc_per_node=4 examples/self_distill_gpu.py \
         --model Qwen/Qwen3-8B --method sdft --fsdp "full_shard auto_wrap"
@@ -125,7 +125,9 @@ def main() -> None:
     if not torch.cuda.is_available():
         raise SystemExit("CUDA GPU not detected. Run this example on a machine with NVIDIA GPU(s).")
     rank, _, world_size = dist_info()
-    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    use_bf16 = torch.cuda.is_bf16_supported()
+    # With fp16=True (GPUs without bfloat16), keep trainable weights in float32 so GradScaler can unscale gradients.
+    model_dtype = torch.bfloat16 if use_bf16 else torch.float32
     method = nd.get(args.method)
     num_generations = args.num_generations if args.num_generations is not None else (4 if method.needs_reward else 1)
 
@@ -133,7 +135,9 @@ def main() -> None:
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    model = AutoModelForCausalLM.from_pretrained(args.model, dtype=dtype, trust_remote_code=args.trust_remote_code)
+    model = AutoModelForCausalLM.from_pretrained(
+        args.model, dtype=model_dtype, trust_remote_code=args.trust_remote_code
+    )
     dataset = load_gsm8k(args.dataset, args.dataset_config or None, args.split, args.max_samples)
 
     training_args = TrainingArguments(
@@ -144,8 +148,8 @@ def main() -> None:
         learning_rate=args.lr,
         lr_scheduler_type="cosine",
         warmup_steps=max(args.max_steps // 20, 1),
-        bf16=dtype == torch.bfloat16,
-        fp16=dtype == torch.float16,
+        bf16=use_bf16,
+        fp16=not use_bf16,
         gradient_checkpointing=args.gradient_checkpointing,
         fsdp=args.fsdp or None,
         ddp_find_unused_parameters=False,
@@ -175,8 +179,9 @@ def main() -> None:
         teacher_device=args.teacher_device,
     )
     trainer.train()
+    # Call save_model on every rank so FSDP/DeepSpeed collective state_dict gathers do not deadlock.
+    trainer.save_model(args.output_dir)
     if rank == 0:
-        trainer.save_model(args.output_dir)
         tokenizer.save_pretrained(args.output_dir)
 
 

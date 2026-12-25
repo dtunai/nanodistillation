@@ -92,13 +92,17 @@ def main() -> None:
     if not torch.cuda.is_available():
         raise SystemExit("CUDA GPU not detected. Run this example on a machine with NVIDIA GPU(s).")
     rank, local_rank, world_size = dist_info()
-    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    use_bf16 = torch.cuda.is_bf16_supported()
+    # With fp16=True (GPUs without bfloat16), keep trainable weights in float32 so GradScaler can unscale gradients.
+    student_dtype = torch.bfloat16 if use_bf16 else torch.float32
 
     tokenizer = AutoTokenizer.from_pretrained(args.student, trust_remote_code=args.trust_remote_code)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    student = AutoModelForCausalLM.from_pretrained(args.student, dtype=dtype, trust_remote_code=args.trust_remote_code)
+    student = AutoModelForCausalLM.from_pretrained(
+        args.student, dtype=student_dtype, trust_remote_code=args.trust_remote_code
+    )
 
     urls = [u.strip() for u in args.teacher_url.split(",") if u.strip()]
     teacher_url = urls[local_rank % len(urls)]
@@ -114,8 +118,8 @@ def main() -> None:
         learning_rate=args.lr,
         lr_scheduler_type="cosine",
         warmup_steps=max(args.max_steps // 20, 1),
-        bf16=dtype == torch.bfloat16,
-        fp16=dtype == torch.float16,
+        bf16=use_bf16,
+        fp16=not use_bf16,
         gradient_checkpointing=args.gradient_checkpointing,
         fsdp=args.fsdp or None,
         ddp_find_unused_parameters=False,
@@ -126,9 +130,10 @@ def main() -> None:
     )
 
     if rank == 0:
+        precision = "bf16" if use_bf16 else "fp16"
         print(
             f"Distilling {args.student} with {args.method!r} from {args.backend} ({args.teacher_url}) "
-            f"across {world_size} GPU(s) ({dtype})"
+            f"across {world_size} GPU(s) ({precision})"
         )
 
     trainer = NanoDistillationTrainer(
@@ -144,8 +149,9 @@ def main() -> None:
         num_generations=args.num_generations,
     )
     trainer.train()
+    # Call save_model on every rank so FSDP/DeepSpeed collective state_dict gathers do not deadlock.
+    trainer.save_model(args.output_dir)
     if rank == 0:
-        trainer.save_model(args.output_dir)
         tokenizer.save_pretrained(args.output_dir)
 
 

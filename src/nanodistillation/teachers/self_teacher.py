@@ -7,7 +7,7 @@ import copy
 import torch
 
 from ..backends.local import LocalModel
-from ..distributed import full_param_tensor, inference_context, unwrap_model
+from ..distributed import full_param_tensor, full_params_context, unwrap_model
 from ..signals import TeacherSignal
 
 
@@ -63,7 +63,7 @@ class SelfTeacher:
         """Call after an optimizer step. Returns True when the teacher's weights moved."""
         if self.kind != "ema" or global_step % max(self.sync_steps, 1) != 0:
             return False
-        with inference_context(student) as unwrapped:
+        with full_params_context(student) as unwrapped:
             for teacher_param, student_param in zip(self.model.parameters(), unwrapped.parameters(), strict=True):
                 teacher_param.lerp_(full_param_tensor(student_param).to(teacher_param.device), self.update_rate)
         return True

@@ -14,9 +14,25 @@ from transformers import Trainer, TrainerCallback, TrainingArguments
 
 from .. import methods as method_registry
 from ..backends import ServerError, check_tokenizer
+from ..distributed import model_input_device
 from ..methods import Method
 from ..step import distill_step
 from ..teachers import Router, SelfTeacher
+
+
+def _teacher_on_other_device(teacher, student_device) -> bool:
+    """Whether `teacher` (or any routed teacher) holds a local model on a different device than `student_device`."""
+    scorers = teacher.teachers.values() if isinstance(teacher, Router) else (teacher,)
+    for scorer in scorers:
+        model = getattr(scorer, "model", None)
+        if model is None:
+            continue
+        try:
+            if model_input_device(model) != student_device:
+                return True
+        except StopIteration:
+            continue
+    return False
 
 
 def _collate(rows):
@@ -130,6 +146,18 @@ class NanoDistillationTrainer(Trainer):
         elif teacher is None:
             raise ValueError(f"method {self.method.name!r} needs a teacher")
         self.teacher = teacher
+        if self.args.n_gpu > 1:
+            # Never wrap in legacy nn.DataParallel: it collides with a teacher on cuda:1 and breaks single-row
+            # rollouts. Multi-GPU data-parallel training goes through torchrun / accelerate (DDP, FSDP, DeepSpeed).
+            self.args._n_gpu = 1
+            self._train_batch_size = self.args.train_batch_size
+            if not _teacher_on_other_device(self.teacher, self.args.device):
+                warnings.warn(
+                    "nn.DataParallel is disabled in NanoDistillationTrainer; launch with `torchrun` or "
+                    "`accelerate launch` to train across multiple GPUs.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
         for name, scorer in (
             (teacher.teachers.items() if isinstance(teacher, Router) else [("the teacher", teacher)])
             if check_teacher_tokenizer and self.is_world_process_zero()
