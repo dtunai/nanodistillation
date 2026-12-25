@@ -6,8 +6,8 @@ NANODISTILLATION_KERNELS=off python -m pytest -q     # the same, with PyTorch in
 python -m pytest -m cuda                             # the CUDA kernels, on an NVIDIA GPU with cuda-core installed
 ```
 
-The models in the tests are tiny and random, and a fake server answers in vLLM's and SGLang's formats. The suite holds
-the library to these:
+The models in the tests are tiny and random, a fake server answers in vLLM's and SGLang's formats, and
+`nanodistillation.testing.fake_tinker` stands in for the Tinker SDK. The suite holds the library to these:
 
 - the objectives return the same numbers as TRL 1.20's own helpers for full-vocabulary, top-k and realized-token
   losses, at forward KL, reverse KL and the mixture;
@@ -21,7 +21,14 @@ the library to these:
 - SDPO shows each sample the demonstration TRL's trainer would show it, on random rewards and group sizes;
 - with the teacher at the student's own weights the realized-token loss gives no update, at any sampling temperature
   and any objective temperature;
-- a teacher log-probability missing at a sampled token is an error, not a loss;
+- a teacher log-probability missing at a sampled token is an error, not a loss; so are a teacher that answers for
+  fewer positions than the completion has and a position at which it reports no tokens;
+- an objective's temperature reaches a teacher in this process once, for every kind of objective, and a served
+  teacher refuses a temperature it cannot apply;
+- each sampler says which log-probabilities it reports, and tempered ones stay out of the loss;
+- a teacher on Tinker gives the log-probabilities a local teacher gives, for the realized token, its top-k and
+  named tokens; and a student trained on Tinker gets the loss and the gradient of `distill_step`, for every recipe
+  that does not need full logits, through the built-in call and through the custom one;
 - chat-template arguments reach the student's prompt and the teacher's separately, sampling stops at every end token,
   a served teacher with another tokenizer is refused, a router sends unknown rows to its default teacher, and
   `opd_student_topk` equals equation 5 of arXiv 2604.13016 computed by hand.

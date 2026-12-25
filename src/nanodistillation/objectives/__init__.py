@@ -22,6 +22,7 @@ from .divergences import add_tail_bucket, divergence, support_divergence
 from .losses import (
     full_logits_loss,
     realized_logprob,
+    realized_token_advantage,
     realized_token_loss,
     sampled_token_loss,
     student_topk_loss,
@@ -39,6 +40,7 @@ __all__ = [
     "importance_clip",
     "iw_opd_weights",
     "realized_logprob",
+    "realized_token_advantage",
     "realized_token_loss",
     "reduce",
     "sampled_token_loss",

@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "nanodistillation"
 dynamic = ["version"]
-description = "A training framework for on-policy distillation and self-distillation of language models: one step, many methods, with TRL, vLLM and SGLang."
+description = "A training framework for on-policy distillation and self-distillation of language models: one step, many methods, with TRL, vLLM, SGLang and Tinker."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-keywords = ["distillation", "on-policy distillation", "self-distillation", "language models", "trl", "vllm", "sglang"]
+keywords = ["distillation", "on-policy distillation", "self-distillation", "language models", "trl", "vllm", "sglang", "tinker"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
@@ -24,6 +24,8 @@ dependencies = ["torch>=2.2", "transformers>=4.56"]
 
 [project.optional-dependencies]
 trl = ["trl>=1.0", "datasets", "accelerate"]
+# The SDK of Tinker, the training API of Thinking Machines Lab, for TinkerModel and TinkerStudent.
+tinker = ["tinker"]
 dev = ["pytest", "trl>=1.0", "datasets", "accelerate"]
 # The CUDA kernels are compiled by NVRTC through cuda-core. Pick the one that matches the CUDA of your PyTorch build.
 cuda12 = ["cuda-core[cu12]"]

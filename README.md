@@ -10,7 +10,7 @@
 </p>
 
 A training framework for on-policy distillation and self-distillation of language models. One step, many methods,
-with Hugging Face TRL, vLLM and SGLang.
+with Hugging Face TRL, vLLM, SGLang and Tinker.
 
 The aim is a complete framework for this family: every published method as a recipe, every way of running a teacher,
 and the tooling around them. The [roadmap](https://github.com/dtunai/nanodistillation/blob/main/docs/roadmap.md) says where this version stands.
@@ -44,7 +44,8 @@ The methods differ in four choices, and a method here is a recipe that names the
 | Which weights a self-teacher uses | the student's starting weights (`base`), its current weights (`live`), a moving average (`ema`) |
 | The objective | reverse KL on the realized token, a divergence on the teacher's top-k, on the student's top-k, or on the whole vocabulary; forward KL, reverse KL or the mixture between them; optional position weights and importance clipping |
 
-Where the teacher runs is a fifth, separate choice: in this process, behind vLLM, or behind SGLang.
+Where the teacher runs is a fifth, separate choice: in this process, behind vLLM, behind SGLang, or on Tinker.
+The student can live on Tinker too.
 
 ## Quick start
 
@@ -134,6 +135,23 @@ trainer = GRPOTrainer(
 )
 ```
 
+A student on [Tinker](https://tinker-docs.thinkingmachines.ai/) (experimental) is trained with the same recipes and
+the same loss, through Tinker's own training calls:
+
+```python
+import tinker
+from nanodistillation.backends import TinkerModel
+from nanodistillation.integrations.tinker import TinkerStudent
+
+service = tinker.ServiceClient()
+training = service.create_lora_training_client(base_model="thinkingmachines/Inkling-2-Mini-Base", rank=32).result()
+teacher = TinkerModel(service.create_sampling_client(base_model="thinkingmachines/Inkling-2-Small").result())
+student = TinkerStudent(training)
+metrics = student.distill_step(training.get_tokenizer(), rows, nd.get("opd"), teacher=teacher, learning_rate=1e-4)
+```
+
+More in [docs/tinker.md](https://github.com/dtunai/nanodistillation/blob/main/docs/tinker.md).
+
 ## Methods
 
 ```python
@@ -158,14 +176,15 @@ Sources, the matching TRL trainers and what each recipe covers are in [docs/meth
 
 ## Backends
 
-| | `LocalModel` | `VLLMServer` | `SGLangServer` |
-|---|---|---|---|
-| Sample, with the log-probability of each sampled token | yes | yes | yes |
-| Log-probability of the realized token under the teacher | yes | yes | yes |
-| The teacher's own top-k | yes | yes | yes |
-| Tokens the caller names, at every position | yes | no | yes |
-| Full logits | yes | no | no |
-| Its tokenizer compared with the student's (`check_tokenizer`) | not needed | yes, `/tokenize` | yes, `/tokenize` |
+| | `LocalModel` | `VLLMServer` | `SGLangServer` | `TinkerModel` |
+|---|---|---|---|---|
+| Sample, with the log-probability of each sampled token | yes | yes | yes | yes |
+| Log-probability of the realized token under the teacher | yes | yes | yes | yes |
+| The teacher's own top-k | yes | yes | yes | yes |
+| Tokens the caller names, at every position | yes | no | yes | yes |
+| Full logits | yes | no | no | no |
+| An objective at a temperature other than 1 | yes | no | no | no |
+| Its tokenizer compared with the student's (`check_tokenizer`) | not needed | yes, `/tokenize` | yes, `/tokenize` | yes |
 
 More in [docs/backends.md](https://github.com/dtunai/nanodistillation/blob/main/docs/backends.md).
 
@@ -180,7 +199,8 @@ back to PyTorch where they cannot be built. `NANODISTILLATION_KERNELS` (`auto`, 
 ## Documentation
 
 - [Methods](https://github.com/dtunai/nanodistillation/blob/main/docs/methods.md): every recipe, its source and what it covers
-- [Backends](https://github.com/dtunai/nanodistillation/blob/main/docs/backends.md): what a local, a vLLM and an SGLang teacher can return
+- [Backends](https://github.com/dtunai/nanodistillation/blob/main/docs/backends.md): what a local, a vLLM, an SGLang and a Tinker teacher can return
+- [Tinker](https://github.com/dtunai/nanodistillation/blob/main/docs/tinker.md): a teacher and a student on Tinker
 - [Kernels](https://github.com/dtunai/nanodistillation/blob/main/docs/kernels.md): the C and CUDA kernels and how they are built
 - [Models](https://github.com/dtunai/nanodistillation/blob/main/docs/models.md): Qwen 4 and Inkling 2 as teachers and students
 - [Next to other libraries](https://github.com/dtunai/nanodistillation/blob/main/docs/comparisons.md): Miles and Hugging Face TRL

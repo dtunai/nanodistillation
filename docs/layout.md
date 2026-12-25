@@ -3,7 +3,7 @@
 ```
 src/nanodistillation/
   __init__.py       the public names: get, available, register, distill_step, Method, Objective, ...
-  step.py           distill_step: sample, score, compare
+  step.py           distill_step: sample, score, compare; prepare and ask_teacher, its two halves
   signals.py        TeacherSignal: what a teacher says about a batch, dense or sparse
   methods/          the recipes, grouped by who the teacher is
     registry.py       Method, register, get, available
@@ -24,6 +24,7 @@ src/nanodistillation/
     local.py          LocalModel, in this process
     vllm.py           VLLMServer
     sglang.py         SGLangServer
+    tinker.py         TinkerModel, a Tinker sampling client
     http.py           the JSON transport of the served backends
     tokenizers.py     check_tokenizer
   kernels/          the loss over the vocabulary in C and CUDA
@@ -31,8 +32,8 @@ src/nanodistillation/
     nd_cpu.c, nd_cuda.cu   the two builds
     _c.py, _cuda.py   building, loading and launching
   training/         NanoDistillationTrainer, a transformers.Trainer
-  integrations/     trl.py: rollout_func and trl_equivalent
-  testing/          FakeServer: vLLM's and SGLang's formats from a model in this process
+  integrations/     trl.py: rollout_func and trl_equivalent; tinker.py: TinkerStudent
+  testing/          FakeServer: vLLM's and SGLang's formats from a model in this process; fake_tinker: the Tinker SDK's
 tests/              one folder per package above; tests/kernels/ also holds the CPU stand-in for a CUDA block
 examples/           try_on_cpu.py, bench_kernels.py
 ```

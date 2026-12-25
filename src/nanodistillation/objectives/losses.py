@@ -131,18 +131,29 @@ def realized_token_loss(
 ) -> torch.Tensor:
     """`sampled_token_loss`, given the student's log-probability `[B, T]` of each realized token instead of its
     logits: what a student whose logits stay on a server can still provide."""
+    behaviour = student_logp if rollout_logprobs is None else rollout_logprobs
+    return -student_logp * realized_token_advantage(behaviour, signal, position_weights, advantage_clip)
+
+
+def realized_token_advantage(
+    behaviour_logp: torch.Tensor,
+    signal: TeacherSignal,
+    position_weights: torch.Tensor | None = None,
+    advantage_clip: float | None = None,
+) -> torch.Tensor:
+    """The per-token reward of the sampled-token loss, `log p_teacher - log p_student` on the realized token, held
+    constant: clipped, then weighted by position. `behaviour_logp` is the student's log-probability of the token."""
     missing = signal.mask & ~torch.isfinite(signal.actual_logprobs)
     if missing.any():
         raise ValueError(
             f"the teacher gave no log-probability for {int(missing.sum())} of {int(signal.mask.sum())} sampled tokens; the sampled-token loss needs every one (check that the server reports the realized token, and that teacher and student share a tokenizer)"
         )
     teacher_logp = torch.where(signal.mask, signal.actual_logprobs, torch.zeros_like(signal.actual_logprobs))
-    behaviour = student_logp if rollout_logprobs is None else rollout_logprobs
-    advantage = (teacher_logp - torch.where(signal.mask, behaviour, torch.zeros_like(behaviour))).detach()
+    advantage = (teacher_logp - torch.where(signal.mask, behaviour_logp, torch.zeros_like(behaviour_logp))).detach()
     if advantage_clip is not None:
         advantage = advantage.clamp(
             -advantage_clip, advantage_clip
         )  # as multi-teacher on-policy distillation does, at 5
     if position_weights is not None:
         advantage = advantage * position_weights
-    return -student_logp * advantage
+    return advantage

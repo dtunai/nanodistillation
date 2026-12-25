@@ -19,6 +19,20 @@ a minor version may change the API.
 - `Router`: a teacher named `default` takes rows whose teacher name is missing or unknown.
 - `unregister(name)` takes a recipe out of the registry.
 - Documentation in `docs/`, a `CONTRIBUTING.md`, type information (`py.typed`), and Ruff for linting and formatting, checked in CI.
+- Tinker (experimental): `backends.TinkerModel`, a Tinker sampling client as a sampler and a scorer, and `integrations.tinker.TinkerStudent`, which trains a student that lives on Tinker with the same recipes and the same loss, through `importance_sampling` or `forward_backward_custom`. `testing.fake_tinker` stands in for the SDK. Install with `nanodistillation[tinker]`.
+- `Rollouts.logprobs_are_raw` says whether a sampler's recorded log-probabilities are the model's own; `VLLMServer(logprobs_mode=...)` and `SGLangServer(original_logprobs=...)` say what the server reports. `Rollouts.top_ids` carries a sampler's top tokens.
+- `step.prepare` and `step.ask_teacher`, the two halves of a step that do not depend on where the student trains; `Objective.per_token_on_logprobs`, the losses from log-probabilities instead of logits; `objectives.support_divergence`, `support_loss`, `realized_token_loss` and `realized_token_advantage`.
+- `SGLangServer(admin_api_key=...)` for `update_weights_from_disk`, which SGLang answers only with its admin key.
+
+### Fixed
+
+- An objective on the student's top tokens (`student_topk`: `sdft`, `sdpo_paper`, `opd_student_topk`) divided the logits of a teacher in this process by the objective's temperature twice. `TeacherSignal.logits` are now always the model's own, and the temperature is applied once. At temperature 1 nothing changes.
+- A teacher behind vLLM was asked for log-probabilities at the objective's temperature, which vLLM does not apply at prompt positions: the numbers came back at temperature 1. `VLLMServer.score` now refuses a temperature other than 1, as `SGLangServer.score` does.
+- The log-probabilities an SGLang sampler records are taken after the temperature, and the step read them as the model's own. They are now used only where they are the same number, and the student's own are taken from its forward pass otherwise.
+- `LocalModel.sample` kept two tensors of the size of the vocabulary for every generated token and used one.
+- The mean over the completion tokens multiplied padded positions by zero, which lets a NaN or an infinity through; it now leaves them out.
+- A teacher that answers for fewer positions than the completion has, or reports no tokens at a position, is an error that names its cause. Before, the first failed on a tensor shape and the second counted as a loss of zero.
+- The CUDA build passes scalars to the kernels as NumPy scalars, the form cuda.core documents, instead of ctypes scalars.
 
 ### Changed
 
