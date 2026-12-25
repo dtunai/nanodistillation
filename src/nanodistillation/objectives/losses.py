@@ -10,7 +10,7 @@ import torch
 
 from .. import kernels
 from ..signals import TeacherSignal
-from .divergences import _on_support
+from .divergences import support_divergence
 
 
 def full_logits_loss(
@@ -43,7 +43,7 @@ def student_topk_loss(
     The top-k is taken on the logits, which order as the log-probabilities do."""
     ids = torch.topk(student_logits.detach(), k=min(top_k, student_logits.shape[-1]), dim=-1).indices
     student_lp = kernels.selected_logprob(student_logits, ids, temperature)
-    return _on_support(student_lp, signal.logprobs_at(ids, temperature), add_tail, alpha, pointwise_clip)
+    return support_divergence(student_lp, signal.logprobs_at(ids, temperature), add_tail, alpha, pointwise_clip)
 
 
 def teacher_topk_loss(
@@ -66,11 +66,31 @@ def teacher_topk_loss(
         ids, lps = signal.token_ids, signal.logprobs
         if top_k:
             ids, lps = ids[..., :top_k], lps[..., :top_k]
-    valid = ids >= 0
     student_logp = kernels.selected_logprob(student_logits, ids.clamp_min(0), temperature)
-    neg = torch.full_like(lps, -math.inf)
-    return _on_support(
-        torch.where(valid, student_logp, neg), torch.where(valid, lps, neg), add_tail, alpha, pointwise_clip
+    return support_loss(student_logp, lps, ids, signal.mask, alpha, add_tail, pointwise_clip)
+
+
+def support_loss(
+    student_lp: torch.Tensor,
+    teacher_lp: torch.Tensor,
+    ids: torch.Tensor,
+    mask: torch.Tensor,
+    alpha: float,
+    add_tail: bool,
+    pointwise_clip: float | None = None,
+) -> torch.Tensor:
+    """Divergence `[B, T]` on the tokens `ids [B, T, K]`, given both models' log-probabilities of them. An id of -1
+    is padding and counts for neither model. A real position (`mask`) without a single token is an error: it means
+    the teacher reported nothing there, and the loss at that position would be zero without saying so."""
+    valid = ids >= 0
+    empty = mask & ~valid.any(-1)
+    if empty.any():
+        raise ValueError(
+            f"the teacher reported no tokens at {int(empty.sum())} of {int(mask.sum())} completion positions; a loss on its top tokens needs them at every one (check the server's answer, and that the sequence fits its context)"
+        )
+    neg = torch.full_like(teacher_lp, -math.inf)
+    return support_divergence(
+        torch.where(valid, student_lp, neg), torch.where(valid, teacher_lp, neg), add_tail, alpha, pointwise_clip
     )
 
 
@@ -98,12 +118,24 @@ def sampled_token_loss(
     Every real token needs a teacher log-probability. A missing one is an error, as in TRL: it means the server did
     not report the sampled token, and a loss computed around it would be wrong without saying so.
     """
+    student_logp = realized_logprob(student_logits, completion_ids, temperature)
+    return realized_token_loss(student_logp, signal, rollout_logprobs, position_weights, advantage_clip)
+
+
+def realized_token_loss(
+    student_logp: torch.Tensor,
+    signal: TeacherSignal,
+    rollout_logprobs: torch.Tensor | None = None,
+    position_weights: torch.Tensor | None = None,
+    advantage_clip: float | None = None,
+) -> torch.Tensor:
+    """`sampled_token_loss`, given the student's log-probability `[B, T]` of each realized token instead of its
+    logits: what a student whose logits stay on a server can still provide."""
     missing = signal.mask & ~torch.isfinite(signal.actual_logprobs)
     if missing.any():
         raise ValueError(
             f"the teacher gave no log-probability for {int(missing.sum())} of {int(signal.mask.sum())} sampled tokens; the sampled-token loss needs every one (check that the server reports the realized token, and that teacher and student share a tokenizer)"
         )
-    student_logp = realized_logprob(student_logits, completion_ids, temperature)
     teacher_logp = torch.where(signal.mask, signal.actual_logprobs, torch.zeros_like(signal.actual_logprobs))
     behaviour = student_logp if rollout_logprobs is None else rollout_logprobs
     advantage = (teacher_logp - torch.where(signal.mask, behaviour, torch.zeros_like(behaviour))).detach()

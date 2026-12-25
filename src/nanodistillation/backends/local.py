@@ -100,7 +100,7 @@ class LocalModel:
         tokens were drawn from, which is what an importance ratio against a tempered policy needs (TRL's GRPO).
         At temperature 1 without top-k or top-p the two are the same.
         """
-        model = self.model
+        model, raw = self.model, self.sample_logprobs == "raw"
         stops = list(stop_token_ids if stop_token_ids is not None else self.eos_token_ids)
         with eval_mode(model):
             device = next(model.parameters()).device
@@ -116,23 +116,33 @@ class LocalModel:
                 pad_token_id=self.pad_token_id,
                 eos_token_id=stops or None,
                 return_dict_in_generate=True,
-                output_scores=True,
-                output_logits=True,
+                # one tensor of the size of the vocabulary is kept for every step: ask only for the kind that is used
+                output_scores=not raw,
+                output_logits=raw,
             )
-        per_step = out.logits if self.sample_logprobs == "raw" else out.scores
+        per_step = out.logits if raw else out.scores
         generated = out.sequences[:, ids.shape[1] :]
+        steps = generated.shape[1]
+        chosen = (
+            torch.stack(
+                [kernels.selected_logprob(per_step[t], generated[:, t : t + 1]).squeeze(-1) for t in range(steps)],
+                dim=1,
+            )
+            if steps
+            else torch.zeros(generated.shape)
+        )
         completions, logprobs = [], []
         for b in range(generated.shape[0]):
-            tokens, lps = [], []
-            for t in range(generated.shape[1]):
-                token = int(generated[b, t])
-                tokens.append(token)
-                lps.append(float(torch.log_softmax(per_step[t][b].float(), dim=-1)[token]))
-                if token in stops:
-                    break
-            completions.append(tokens)
-            logprobs.append(lps)
-        return Rollouts(prompt_ids=[list(p) for p in prompt_ids], completion_ids=completions, logprobs=logprobs)
+            tokens = generated[b].tolist()
+            end = next((t + 1 for t, token in enumerate(tokens) if token in stops), steps)
+            completions.append(tokens[:end])
+            logprobs.append(chosen[b, :end].tolist())
+        return Rollouts(
+            prompt_ids=[list(p) for p in prompt_ids],
+            completion_ids=completions,
+            logprobs=logprobs,
+            logprobs_are_raw=raw,
+        )
 
     @torch.no_grad()
     def score(
@@ -140,16 +150,18 @@ class LocalModel:
     ) -> TeacherSignal:
         with eval_mode(self.model):
             logits, targets, mask = completion_logits(self.model, prompt_ids, completion_ids, self.pad_token_id)
-        if temperature != 1.0:
-            logits = logits / temperature
-        signal = TeacherSignal.from_logits(logits, targets, mask, keep_logits=dense, top_k=top_k or None)
+        # The log-probabilities are taken at `temperature`. Full logits are returned as the model gave them: an
+        # objective that reads them applies its temperature itself, and must not find it applied already.
+        signal = TeacherSignal.from_logits(
+            logits, targets, mask, keep_logits=dense, top_k=top_k or None, temperature=temperature
+        )
         if candidate_ids is not None and not dense:
             width = max((len(pos) for seq in candidate_ids for pos in seq), default=1)
             ids = torch.full((len(prompt_ids), mask.shape[1], width), -1, dtype=torch.long, device=logits.device)
             for b, seq in enumerate(candidate_ids):
                 for t, pos in enumerate(seq):
                     ids[b, t, : len(pos)] = torch.tensor(pos, device=logits.device)
-            lps = kernels.selected_logprob(logits, ids.clamp_min(0))
+            lps = kernels.selected_logprob(logits, ids.clamp_min(0), temperature)
             lps = torch.where(ids >= 0, lps, torch.full_like(lps, float("-inf")))
             signal = TeacherSignal(signal.actual_logprobs, signal.mask, ids, lps, None)
         return signal

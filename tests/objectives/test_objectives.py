@@ -139,3 +139,35 @@ def test_clips():
     assert torch.all(capped <= full + 1e-6) and torch.all(capped <= 0.01 * V + 1e-6)
     with pytest.raises(ValueError):
         Objective(mode="full_logits", alpha=0.0, advantage_clip=5.0)
+
+
+def test_reduce_ignores_what_is_not_a_number_at_padded_positions():
+    """A padded position may hold anything. Multiplying it by zero would let a NaN or an infinity through."""
+    per_token = torch.tensor([[1.0, 3.0, float("nan")], [2.0, float("inf"), float("-inf")]], requires_grad=True)
+    mask = torch.tensor([[True, True, False], [True, False, False]])
+    loss = reduce(per_token, mask)
+    assert float(loss) == pytest.approx(2.0)
+    loss.backward()
+    assert torch.equal(per_token.grad, mask.float() / 3)
+
+
+def test_a_signal_from_server_lists():
+    """Ragged candidates, a missing log-probability and a NaN: padded with -1 and minus infinity."""
+    signal = TeacherSignal.from_lists(
+        [[[5, 6], [7]], [[8, 9, 10]]],
+        [[[-0.1, None], [float("nan")]], [[-1.0, -2.0, -3.0]]],
+        [[-0.1, None], [-1.0]],
+    )
+    assert signal.mask.tolist() == [[True, True], [True, False]]
+    assert signal.token_ids.tolist() == [[[5, 6, -1], [7, -1, -1]], [[8, 9, 10], [-1, -1, -1]]]
+    inf = float("-inf")
+    assert signal.logprobs.tolist() == [
+        [[pytest.approx(-0.1), inf, inf], [inf, inf, inf]],
+        [[-1.0, -2.0, -3.0], [inf] * 3],
+    ]
+    assert signal.actual_logprobs.tolist() == [[pytest.approx(-0.1), inf], [-1.0, inf]]
+    assert TeacherSignal.from_lists([[[], []]], [[[], []]], [[-1.0, -2.0]]).token_ids is None
+    empty = TeacherSignal.from_lists([], [], [])
+    assert empty.mask.shape == (0, 0) and empty.token_ids is None
+    with pytest.raises(ValueError, match="2 candidate tokens but 1 log-probabilities"):
+        TeacherSignal.from_lists([[[5, 6]]], [[[-0.1]]], [[-0.1]])

@@ -28,7 +28,8 @@ class TeacherSignal:
         mask: `[B, T]` bool, True at real completion positions.
         token_ids: `[B, T, K]` candidate token ids per position, `-1` where padded. None when only `logits` is given.
         logprobs: `[B, T, K]` teacher log-probabilities of `token_ids`, `-inf` where padded.
-        logits: `[B, T, V]` full teacher logits, only when the teacher ran locally.
+        logits: `[B, T, V]` full teacher logits, only when the teacher ran locally. They are the model's own, at
+            temperature 1: whoever reads them divides by the temperature it wants, once.
     """
 
     actual_logprobs: torch.Tensor
@@ -71,14 +72,16 @@ class TeacherSignal:
         mask: torch.Tensor,
         keep_logits: bool = True,
         top_k: int | None = None,
+        temperature: float = 1.0,
     ) -> TeacherSignal:
-        """Build a signal from a local teacher's logits at the completion positions."""
-        actual = kernels.selected_logprob(logits, completion_ids.clamp_min(0).unsqueeze(-1)).squeeze(-1)
+        """Build a signal from a local teacher's logits at the completion positions. The log-probabilities are
+        taken at `temperature`; the logits that are kept stay as the model gave them."""
+        actual = kernels.selected_logprob(logits, completion_ids.clamp_min(0).unsqueeze(-1), temperature).squeeze(-1)
         actual = torch.where(mask, actual, torch.full_like(actual, -math.inf))
         ids = lps = None
         if top_k:  # on the logits, which order as the log-probabilities do
             ids = torch.topk(logits, k=min(top_k, logits.shape[-1]), dim=-1).indices
-            lps = kernels.selected_logprob(logits, ids)
+            lps = kernels.selected_logprob(logits, ids, temperature)
         return cls(
             actual_logprobs=actual, mask=mask, token_ids=ids, logprobs=lps, logits=logits if keep_logits else None
         )
@@ -96,17 +99,30 @@ class TeacherSignal:
         B = len(actual_logprobs)
         T = max((len(a) for a in actual_logprobs), default=0)
         K = max((len(pos) for seq in token_ids for pos in seq), default=0)
-        ids = torch.full((B, T, max(K, 1)), -1, dtype=torch.long)
-        lps = torch.full((B, T, max(K, 1)), -math.inf)
-        actual = torch.full((B, T), -math.inf)
-        mask = torch.zeros((B, T), dtype=torch.bool)
-        for b in range(B):
-            for t, value in enumerate(actual_logprobs[b]):
-                mask[b, t] = True
-                actual[b, t] = -math.inf if value is None or (isinstance(value, float) and math.isnan(value)) else value
-                cand_ids, cand_lps = token_ids[b][t], logprobs[b][t]
-                for k, (tid, lp) in enumerate(zip(cand_ids, cand_lps, strict=True)):
-                    ids[b, t, k] = tid
-                    lps[b, t, k] = -math.inf if lp is None or (isinstance(lp, float) and math.isnan(lp)) else lp
-        signal = cls(actual_logprobs=actual, mask=mask, token_ids=ids if K else None, logprobs=lps if K else None)
+        number = lambda v: -math.inf if v is None or (isinstance(v, float) and math.isnan(v)) else float(v)
+        # Padded nested lists, turned into tensors once: writing a tensor entry by entry costs far more.
+        actual_rows = [[number(v) for v in seq] + [-math.inf] * (T - len(seq)) for seq in actual_logprobs]
+        mask_rows = [[True] * len(seq) + [False] * (T - len(seq)) for seq in actual_logprobs]
+        actual = torch.tensor(actual_rows, dtype=torch.float32).reshape(B, T)
+        mask = torch.tensor(mask_rows, dtype=torch.bool).reshape(B, T)
+        ids = lps = None
+        if K:
+            no_ids, no_lps = [-1] * K, [-math.inf] * K
+            id_rows, lp_rows = [], []
+            for b in range(B):
+                seq_ids, seq_lps = [], []
+                for t in range(len(actual_logprobs[b])):
+                    cand_ids, cand_lps = token_ids[b][t], logprobs[b][t]
+                    if len(cand_ids) != len(cand_lps):
+                        raise ValueError(
+                            f"sequence {b}, position {t}: {len(cand_ids)} candidate tokens but {len(cand_lps)} log-probabilities"
+                        )
+                    pad = K - len(cand_ids)
+                    seq_ids.append([int(i) for i in cand_ids] + [-1] * pad)
+                    seq_lps.append([number(v) for v in cand_lps] + [-math.inf] * pad)
+                id_rows.append(seq_ids + [no_ids] * (T - len(seq_ids)))
+                lp_rows.append(seq_lps + [no_lps] * (T - len(seq_lps)))
+            ids = torch.tensor(id_rows, dtype=torch.long).reshape(B, T, K)
+            lps = torch.tensor(lp_rows, dtype=torch.float32).reshape(B, T, K)
+        signal = cls(actual_logprobs=actual, mask=mask, token_ids=ids, logprobs=lps)
         return signal.to(device) if device is not None else signal

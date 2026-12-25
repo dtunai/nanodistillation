@@ -5,12 +5,16 @@ The step is a plain function, so it runs inside `NanoDistillationTrainer`, insid
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
+
 import torch
 
 from . import kernels
 from .backends.local import LocalModel, completion_logits
 from .backends.protocols import Rollouts
 from .methods import Method
+from .signals import TeacherSignal
 from .teachers import Router
 from .teachers.views import is_conversational
 
@@ -64,6 +68,167 @@ def pick_solutions(
     return solutions
 
 
+@dataclass
+class Prepared:
+    """What a step has before the student is compared with the teacher: the samples, and the rows that will be
+    distilled (`keep` indexes them among `rows`) with the prompt the teacher is shown for each."""
+
+    rows: list[dict]
+    prompt_ids: list[list[int]]
+    rollouts: Rollouts
+    rewards: list[float] | None
+    keep: list[int]
+    teacher_prompt_ids: list[list[int]]
+    metrics: dict
+
+    @property
+    def kept_rows(self) -> list[dict]:
+        return [self.rows[i] for i in self.keep]
+
+    @property
+    def kept_prompts(self) -> list[list[int]]:
+        return [self.prompt_ids[i] for i in self.keep]
+
+    @property
+    def kept_completions(self) -> list[list[int]]:
+        return [self.rollouts.completion_ids[i] for i in self.keep]
+
+
+def prepare(
+    tokenizer,
+    rows: list[dict],
+    method: Method,
+    sampler,
+    *,
+    reward_fn=None,
+    max_completion_length: int = 64,
+    max_prompt_length: int | None = 512,
+    temperature: float = 1.0,
+    top_p: float = 1.0,
+    top_k: int = 0,
+    num_generations: int = 1,
+    rollouts: Rollouts | None = None,
+    stop_token_ids: list[int] | None = None,
+    chat_template_kwargs: dict | None = None,
+    teacher_chat_template_kwargs: dict | None = None,
+) -> Prepared:
+    """The first half of a step, which does not depend on where the student is trained: encode the prompts, sample
+    (or take `rollouts`), score the samples with `reward_fn` when the method needs a reward, and write the teacher's
+    prompt for every row. `sampler` may be None when `rollouts` are given."""
+    student_args = dict(chat_template_kwargs or {})
+    teacher_args = student_args if teacher_chat_template_kwargs is None else dict(teacher_chat_template_kwargs)
+    rows = [row for row in rows for _ in range(num_generations)]
+    prompt_ids = [encode_prompt(tokenizer, row["prompt"], max_prompt_length, **student_args) for row in rows]
+
+    if rollouts is None:
+        rollouts = sampler.sample(
+            prompt_ids,
+            max_new_tokens=max_completion_length,
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            stop_token_ids=stop_token_ids or None,
+        )
+    completions = rollouts.completion_ids
+    if len(completions) != len(rows):
+        raise ValueError(
+            f"{len(completions)} completions for {len(rows)} prompts: the samples must be for exactly these rows"
+        )
+
+    solutions: list[str | None] = [None] * len(rows)
+    rewards = None
+    if method.needs_reward:
+        if reward_fn is None:
+            raise ValueError(f"method {method.name!r} needs a reward_fn")
+        texts = tokenizer.batch_decode(completions, skip_special_tokens=True)
+        rewards = [float(r) for r in reward_fn(rows, texts)]
+        solutions = pick_solutions(
+            texts, rewards, num_generations, method.success_threshold, method.reprompt_on_own_success
+        )
+
+    teacher_prompts = [method.view.teacher_prompt(row, solution=solutions[i]) for i, row in enumerate(rows)]
+    keep = [i for i, prompt in enumerate(teacher_prompts) if prompt is not None and len(completions[i]) > 0]
+    metrics = {
+        "completion_length": sum(len(c) for c in completions) / max(len(completions), 1),
+        "distilled_fraction": len(keep) / max(len(rows), 1),
+    }
+    if rewards is not None:
+        metrics["reward"] = sum(rewards) / len(rewards)
+    teacher_prompt_ids = [encode_prompt(tokenizer, teacher_prompts[i], None, **teacher_args) for i in keep]
+    return Prepared(rows, prompt_ids, rollouts, rewards, keep, teacher_prompt_ids, metrics)
+
+
+def ask_teacher(
+    method: Method,
+    teacher,
+    prepared: Prepared,
+    student_top_ids: Callable[[int], list[list[list[int]]]] | None = None,
+) -> TeacherSignal:
+    """Ask the teacher for what the method's objective needs, and for nothing more.
+
+    student_top_ids: `k -> candidate ids`, the student's k most probable tokens at every completion position of
+        every kept row. Called only when the objective works on the student's own tokens and the teacher cannot give
+        full logits.
+    """
+    if method.teacher == "routed" and isinstance(teacher, dict):
+        teacher = Router(teacher)
+    if teacher is None:
+        raise ValueError(f"method {method.name!r} needs a teacher")
+    capabilities = set(getattr(teacher, "capabilities", ()))
+    needs = method.objective.needs()
+    tau = method.objective.temperature
+    # A teacher's log-probabilities have to be asked for at the objective's temperature. Its full logits come back as
+    # the model gave them, and the objective applies the temperature when it reads them.
+    request: dict = {} if tau == 1.0 else {"temperature": tau}
+    if needs.get("dense"):
+        if "dense" not in capabilities:
+            raise NotImplementedError(
+                f"objective mode {method.objective.mode!r} needs full teacher logits, which this teacher does not return; use teacher_topk or sampled_token"
+            )
+        request["dense"] = True
+    elif needs.get("candidates") == "student_topk":
+        if "dense" in capabilities:
+            request["dense"] = True
+        elif "candidates" in capabilities:
+            if student_top_ids is None:
+                raise NotImplementedError(
+                    "the student's top tokens are not known here, so the teacher cannot be asked about them"
+                )
+            request["candidate_ids"] = student_top_ids(method.objective.top_k)
+        else:
+            raise NotImplementedError(
+                "this teacher returns only its own top tokens, so it cannot be projected onto the student's; use teacher_topk or sampled_token, or an SGLang or local teacher"
+            )
+    elif needs.get("top_k"):
+        request["top_k"] = needs["top_k"]
+
+    completions = prepared.kept_completions
+    if isinstance(teacher, Router):
+        signal = teacher.score_rows(prepared.kept_rows, prepared.teacher_prompt_ids, completions, **request)
+    else:
+        signal = teacher.score(prepared.teacher_prompt_ids, completions, **request)
+    expected = (len(completions), max(len(c) for c in completions))
+    if tuple(signal.actual_logprobs.shape) != expected:
+        raise ValueError(
+            f"the teacher scored {tuple(signal.actual_logprobs.shape)} (sequences, positions) where the completions are {expected}; a served teacher that cuts a sequence short (its context is too small) answers like this"
+        )
+    return signal
+
+
+def comparable_rollout_logprobs(
+    rollouts: Rollouts, objective_temperature: float, temperature: float, top_p: float, top_k: int
+) -> bool:
+    """Whether the log-probabilities recorded with the samples can stand next to the student's and the teacher's.
+
+    Those are the models' own, at the objective's temperature. So the objective must be at temperature 1, and the
+    recorded ones must be the sampling model's own too: reported as such by the sampler, or the same number anyway
+    because the samples were drawn at temperature 1 without top-k or top-p.
+    """
+    if rollouts.logprobs is None or objective_temperature != 1.0:
+        return False
+    return rollouts.logprobs_are_raw or (temperature == 1.0 and top_p >= 1.0 and not top_k)
+
+
 def distill_step(
     student,
     tokenizer,
@@ -100,96 +265,42 @@ def distill_step(
     """
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
     stops = end_token_ids(tokenizer, student) if stop_token_ids is None else list(stop_token_ids)
-    student_args = dict(chat_template_kwargs or {})
-    teacher_args = student_args if teacher_chat_template_kwargs is None else dict(teacher_chat_template_kwargs)
-    rows = [row for row in rows for _ in range(num_generations)]
-    prompt_ids = [encode_prompt(tokenizer, row["prompt"], max_prompt_length, **student_args) for row in rows]
-
-    if rollouts is None:
-        sampler = sampler or LocalModel(student, pad_id, stops)
-        rollouts = sampler.sample(
-            prompt_ids,
-            max_new_tokens=max_completion_length,
-            temperature=temperature,
-            top_p=top_p,
-            top_k=top_k,
-            stop_token_ids=stops or None,
-        )
-    completions = rollouts.completion_ids
-
-    solutions: list[str | None] = [None] * len(rows)
-    rewards = None
-    if method.needs_reward:
-        if reward_fn is None:
-            raise ValueError(f"method {method.name!r} needs a reward_fn")
-        texts = tokenizer.batch_decode(completions, skip_special_tokens=True)
-        rewards = [float(r) for r in reward_fn(rows, texts)]
-        solutions = pick_solutions(
-            texts, rewards, num_generations, method.success_threshold, method.reprompt_on_own_success
-        )
-
-    teacher_prompts = [method.view.teacher_prompt(row, solution=solutions[i]) for i, row in enumerate(rows)]
-    keep = [i for i, prompt in enumerate(teacher_prompts) if prompt is not None and len(completions[i]) > 0]
-    metrics = {
-        "completion_length": sum(len(c) for c in completions) / max(len(completions), 1),
-        "distilled_fraction": len(keep) / max(len(rows), 1),
-    }
-    if rewards is not None:
-        metrics["reward"] = sum(rewards) / len(rewards)
+    if rollouts is None and sampler is None:
+        sampler = LocalModel(student, pad_id, stops)
+    prepared = prepare(
+        tokenizer,
+        rows,
+        method,
+        sampler,
+        reward_fn=reward_fn,
+        max_completion_length=max_completion_length,
+        max_prompt_length=max_prompt_length,
+        temperature=temperature,
+        top_p=top_p,
+        top_k=top_k,
+        num_generations=num_generations,
+        rollouts=rollouts,
+        stop_token_ids=stops,
+        chat_template_kwargs=chat_template_kwargs,
+        teacher_chat_template_kwargs=teacher_chat_template_kwargs,
+    )
+    rollouts, keep, metrics = prepared.rollouts, prepared.keep, prepared.metrics
     if not keep:
         zero = sum(p.sum() for p in student.parameters() if p.requires_grad) * 0.0
         return zero, {**metrics, "loss": 0.0}
+    kept_completions = prepared.kept_completions
 
-    kept_rows = [rows[i] for i in keep]
-    kept_prompts = [prompt_ids[i] for i in keep]
-    kept_completions = [completions[i] for i in keep]
-    teacher_prompt_ids = [encode_prompt(tokenizer, teacher_prompts[i], None, **teacher_args) for i in keep]
+    student_logits, targets, mask = completion_logits(student, prepared.kept_prompts, kept_completions, pad_id)
 
-    student_logits, targets, mask = completion_logits(student, kept_prompts, kept_completions, pad_id)
+    def student_top_ids(k: int) -> list[list[list[int]]]:
+        top = torch.topk(student_logits.detach(), min(k, student_logits.shape[-1]), dim=-1).indices.cpu()
+        return [[top[b, t].tolist() for t in range(len(kept_completions[b]))] for b in range(len(keep))]
 
-    if method.teacher == "routed" and isinstance(teacher, dict):
-        teacher = Router(teacher)
-    if teacher is None:
-        raise ValueError(f"method {method.name!r} needs a teacher")
-    capabilities = set(getattr(teacher, "capabilities", ()))
-    needs = method.objective.needs()
-    tau = method.objective.temperature
-    # A teacher that returns full logits is brought to the objective's temperature by the objective itself; one that
-    # returns log-probabilities has to be asked for them at that temperature.
-    request: dict = {} if tau == 1.0 or needs.get("dense") else {"temperature": tau}
-    if needs.get("dense"):
-        if "dense" not in capabilities:
-            raise NotImplementedError(
-                f"objective mode {method.objective.mode!r} needs full teacher logits, which this teacher does not return; use teacher_topk or sampled_token"
-            )
-        request["dense"] = True
-    elif needs.get("candidates") == "student_topk":
-        if "dense" in capabilities:
-            request["dense"] = True
-        elif "candidates" in capabilities:
-            k = min(method.objective.top_k, student_logits.shape[-1])
-            top = torch.topk(student_logits.detach(), k, dim=-1).indices.cpu()
-            request["candidate_ids"] = [
-                [top[b, t].tolist() for t in range(len(kept_completions[b]))] for b in range(len(keep))
-            ]
-        else:
-            raise NotImplementedError(
-                "this teacher returns only its own top tokens, so it cannot be projected onto the student's; use teacher_topk or sampled_token, or an SGLang or local teacher"
-            )
-    elif needs.get("top_k"):
-        request["top_k"] = needs["top_k"]
-
-    if isinstance(teacher, Router):
-        signal = teacher.score_rows(kept_rows, teacher_prompt_ids, kept_completions, **request)
-    else:
-        signal = teacher.score(teacher_prompt_ids, kept_completions, **request)
-    signal = signal.to(student_logits.device)
+    signal = ask_teacher(method, teacher, prepared, student_top_ids).to(student_logits.device)
     signal.mask = mask
 
-    # The samples' recorded log-probabilities are the model's own, at temperature 1, so they are comparable with the
-    # student's and the teacher's only when the objective is at temperature 1 too.
     rollout_logprobs = None
-    if rollouts.logprobs is not None and tau == 1.0:
+    if comparable_rollout_logprobs(rollouts, method.objective.temperature, temperature, top_p, top_k):
         rollout_logprobs = torch.zeros(mask.shape, device=student_logits.device)
         for b, i in enumerate(keep):
             values = rollouts.logprobs[i]

@@ -3,8 +3,15 @@
 Scoring follows what Hugging Face TRL does for a served teacher (`VLLMClient.get_sequence_logprobs`, TRL 1.20): the
 whole sequence, prompt plus completion, is sent as token ids with `prompt_logprobs=k` and `max_tokens=1`, and the
 answer's `prompt_logprobs` gives, for every position, the top-k tokens and the realized token. Start the teacher with
-`--logprobs-mode processed_logprobs` if a temperature other than 1 should reach the reported log-probabilities, and with
-`--max-logprobs k` for k above the server's default cap of 20 (both as TRL's documentation states).
+`--max-logprobs k` for k above the server's default cap of 20.
+
+Prompt positions do not pass through vLLM's sampling processors, so their log-probabilities are the model's own at
+temperature 1 whatever the request's temperature and the server's `--logprobs-mode` are (vLLM's documentation of that
+option says so). A teacher behind vLLM therefore scores at temperature 1 only, and `score` refuses any other.
+
+For sampled tokens the server's `--logprobs-mode` does matter: `raw_logprobs`, its default, reports the model's own
+log-probabilities, `processed_logprobs` those after temperature, top-k and top-p. Say which one the server runs with
+in `logprobs_mode`, so that the samples carry the right label.
 
 vLLM cannot score tokens that the caller names at prompt positions: its `logprob_token_ids` applies to generated
 positions only. Objectives on the student's support therefore need the SGLang backend or a local teacher.
@@ -16,7 +23,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 
 from ..signals import TeacherSignal
-from .http import get_json, post_json
+from .http import ServerError, get_json, post_json
 from .protocols import Rollouts
 
 
@@ -30,7 +37,13 @@ class VLLMServer:
         timeout: float = 240.0,
         api_key: str | None = None,
         max_concurrent_requests: int = 8,
+        logprobs_mode: str = "raw_logprobs",
     ):
+        if logprobs_mode not in {"raw_logprobs", "processed_logprobs"}:
+            raise ValueError(
+                f"logprobs_mode is 'raw_logprobs' or 'processed_logprobs', got {logprobs_mode!r}; a server that reports logits cannot be used"
+            )
+        self.logprobs_mode = logprobs_mode
         self.base_url = base_url.rstrip("/")
         self._model = model
         self.timeout = timeout
@@ -78,7 +91,10 @@ class VLLMServer:
             reported = (choice.get("logprobs") or {}).get("token_logprobs")
             logprobs.append(None if reported is None else [float("nan") if v is None else float(v) for v in reported])
         return Rollouts(
-            [list(p) for p in prompt_ids], completions, None if any(lp is None for lp in logprobs) else logprobs
+            [list(p) for p in prompt_ids],
+            completions,
+            None if any(lp is None for lp in logprobs) else logprobs,
+            logprobs_are_raw=self.logprobs_mode == "raw_logprobs",
         )
 
     def score(
@@ -90,16 +106,17 @@ class VLLMServer:
             raise NotImplementedError(
                 "vLLM cannot score caller-named tokens at prompt positions; use SGLangServer or a local teacher"
             )
+        if temperature != 1.0:
+            raise NotImplementedError(
+                "a vLLM server reports prompt log-probabilities at temperature 1 only; use an objective at temperature 1, or a teacher in this process"
+            )
         k = max(int(top_k), 1)
         sequences = [list(p) + list(c) for p, c in zip(prompt_ids, completion_ids, strict=True)]
-        payload = {
-            "model": self.model,
-            "prompt": sequences,
-            "max_tokens": 1,
-            "temperature": temperature,
-            "prompt_logprobs": k,
-        }
+        payload = {"model": self.model, "prompt": sequences, "max_tokens": 1, "prompt_logprobs": k}
         choices = post_json(f"{self.base_url}/v1/completions", payload, self.timeout, self.headers)["choices"]
+        if len(choices) != len(sequences):
+            raise ServerError(f"the server answered {len(choices)} choices for {len(sequences)} sequences")
+        choices = sorted(choices, key=lambda choice: choice.get("index", 0))  # one choice per prompt, in prompt order
         ids, lps, actual = [], [], []
         for choice, sequence, prompt in zip(choices, sequences, prompt_ids, strict=True):
             seq_ids, seq_lps, seq_actual = [], [], []

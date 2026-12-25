@@ -9,16 +9,16 @@ comes into the process. PyTorch's Linux wheels already depend on the NVRTC libra
 Every call below follows the cuda.core documentation and source as read on 24 December 2026:
 `Device(i).set_current()` makes the device's primary context current, which is the context PyTorch uses;
 `Device.create_stream(obj)` wraps an object with the `__cuda_stream__` protocol; `Program(code, "c++", options)
-.compile("cubin").get_kernel(name)`; `launch(stream, LaunchConfig(grid=..., block=...), kernel, *args)`, where a Python
-int is passed as a pointer-sized address and a ctypes scalar as its C type. A launch only queues the kernel. PyTorch
-queues what it does next with these tensors on the same stream, so nothing has to wait here.
+.compile("cubin").get_kernel(name)`; `launch(stream, LaunchConfig(grid=..., block=...), kernel, *args)`. Kernel
+arguments are passed the way the documentation shows for PyTorch tensors: an address as a plain Python int
+(`tensor.data_ptr()`), and every scalar as a NumPy scalar, which carries its C type. A launch only queues the kernel.
+PyTorch queues what it does next with these tensors on the same stream, so nothing has to wait here.
 
 Status: experimental. `python -m pytest -m cuda` runs its tests on a GPU.
 """
 
 from __future__ import annotations
 
-import ctypes
 import io
 import threading
 from pathlib import Path
@@ -98,6 +98,8 @@ def _address(tensor) -> int:
 def dense(s, t, g, alpha: float, cap: float | None, inv_temp: float, want_grad: bool, both: bool = False):
     """Loss `[N]`, or with `want_grad` the gradient `[N, V]` for upstream gradients `g [N]`; with `both`, the loss and
     the gradient for upstream gradients of 1, from one launch. Contiguous CUDA tensors."""
+    import numpy as np  # cuda-core depends on it; scalars need an explicit C type
+
     n, v = s.shape
     loss = None if want_grad and not both else torch.empty((n,), dtype=s.dtype, device=s.device)
     grad = torch.empty((n, v), dtype=s.dtype, device=s.device) if want_grad or both else None
@@ -110,17 +112,19 @@ def dense(s, t, g, alpha: float, cap: float | None, inv_temp: float, want_grad: 
         0 if both else _address(g),
         _address(loss),
         _address(grad),
-        ctypes.c_int64(v),
-        ctypes.c_double(alpha),
-        ctypes.c_double(cap or 0.0),
-        ctypes.c_int32(cap is not None),
-        ctypes.c_double(inv_temp),
+        np.int64(v),
+        np.float64(alpha),
+        np.float64(cap or 0.0),
+        np.int32(cap is not None),
+        np.float64(inv_temp),
     )
     return (loss, grad) if both else (grad if want_grad else loss)
 
 
 def selected(s, ids, g, inv_temp: float, want_grad: bool):
     """Log-probabilities `[N, K]`, or with `want_grad` the gradient `[N, V]` for upstream gradients `g [N, K]`."""
+    import numpy as np
+
     (n, v), k = s.shape, ids.shape[1]
     out = torch.empty((n, v) if want_grad else (n, k), dtype=s.dtype, device=s.device)
     logp, grad = (0, out.data_ptr()) if want_grad else (out.data_ptr(), 0)
@@ -133,8 +137,8 @@ def selected(s, ids, g, inv_temp: float, want_grad: bool):
         _address(g),
         logp,
         grad,
-        ctypes.c_int64(v),
-        ctypes.c_int64(k),
-        ctypes.c_double(inv_temp),
+        np.int64(v),
+        np.int64(k),
+        np.float64(inv_temp),
     )
     return out

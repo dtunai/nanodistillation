@@ -12,13 +12,20 @@ from ..signals import TeacherSignal
 class Rollouts:
     """Completions sampled for a batch of prompts.
 
-    `logprobs[i][t]` is the log-probability, under the policy that sampled it, of token `completion_ids[i][t]`; None
-    when the backend did not report it.
+    `logprobs[i][t]` is the log-probability of token `completion_ids[i][t]` as the backend reported it; None when it
+    reported none. `logprobs_are_raw` says which log-probability that is: True for the model's own, before temperature,
+    top-k and top-p, which is what a distillation loss compares with a teacher's; False for one taken after the
+    temperature, which is the distribution the token was drawn from. The two are the same number for plain sampling
+    at temperature 1.
+
+    `top_ids[i][t]`, when a backend reports it, lists the sampling model's most probable tokens at that position.
     """
 
     prompt_ids: list[list[int]]
     completion_ids: list[list[int]]
     logprobs: list[list[float]] | None = None
+    logprobs_are_raw: bool = True
+    top_ids: list[list[list[int]]] | None = None
 
 
 @runtime_checkable

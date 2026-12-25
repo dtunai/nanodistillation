@@ -18,8 +18,16 @@ The package is four modules: `divergences` (the divergence itself), `losses` (th
 (position weights, the importance ratio, the reduction) and `objective` (`Objective`, which picks among them).
 """
 
-from .divergences import add_tail_bucket, divergence
-from .losses import full_logits_loss, realized_logprob, sampled_token_loss, student_topk_loss, teacher_topk_loss
+from .divergences import add_tail_bucket, divergence, support_divergence
+from .losses import (
+    full_logits_loss,
+    realized_logprob,
+    realized_token_loss,
+    sampled_token_loss,
+    student_topk_loss,
+    support_loss,
+    teacher_topk_loss,
+)
 from .objective import Objective
 from .weighting import importance_clip, iw_opd_weights, reduce
 
@@ -31,8 +39,11 @@ __all__ = [
     "importance_clip",
     "iw_opd_weights",
     "realized_logprob",
+    "realized_token_loss",
     "reduce",
     "sampled_token_loss",
     "student_topk_loss",
+    "support_divergence",
+    "support_loss",
     "teacher_topk_loss",
 ]

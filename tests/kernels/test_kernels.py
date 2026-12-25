@@ -24,6 +24,7 @@ import threading
 import warnings
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
@@ -814,7 +815,7 @@ def test_the_python_side_of_the_cuda_build(stand_in, monkeypatch):
 
     def launch(name, like, rows, *arguments):
         launches.append((name, arguments))
-        values = [argument if isinstance(argument, int) else argument.value for argument in arguments]
+        values = [argument if type(argument) is int else argument.item() for argument in arguments]
         getattr(stand_in, name.replace("nd_", "nd_threads_", 1))(
             *[value or None for value in values[:5]], rows, *values[5:], 4
         )
@@ -840,7 +841,8 @@ def test_the_python_side_of_the_cuda_build(stand_in, monkeypatch):
     text = (SOURCES / "nd_cuda.cu").read_text()
     assert _cuda.BLOCK == int(re.search(r"#define ND_BLOCK (\d+)", text).group(1))
     assert {name for name, _ in launches} == set(_cuda.NAMES)
-    as_passed = {"pointer": int, "long long": ctypes.c_int64, "double": ctypes.c_double, "int": ctypes.c_int32}
+    # an address as a plain int, a scalar as a NumPy scalar with its C type: what cuda.core's documentation shows
+    as_passed = {"pointer": int, "long long": np.int64, "double": np.float64, "int": np.int32}
     for name, arguments in launches:
         declared = re.search(rf"ND_\({name[:-4]}\)\((.*?)\) \{{", text).group(1).split(", ")
         kinds = ["pointer" if "*" in parameter else parameter.rsplit(" ", 1)[0] for parameter in declared]

@@ -7,6 +7,8 @@ trainer and settings that implement the same method as a recipe here, for anyone
 
 from __future__ import annotations
 
+import warnings
+
 from ..methods import Method
 from ..step import encode_prompt, end_token_ids
 
@@ -27,7 +29,13 @@ def rollout_func(
     are its `chat_template_kwargs` and the end tokens of its model's generation config.
     The sampler must hold the weights the trainer is training for the samples to be on-policy; keeping a server in
     step with the trainer is the caller's job.
+
+    TRL compares the returned log-probabilities with ones it computes at the trainer's temperature. At a temperature
+    other than 1 the sampler must therefore report them after the temperature: SGLang does by default, vLLM with
+    `--logprobs-mode processed_logprobs`, `LocalModel` with `sample_logprobs="processed"`. A sampler that reports the
+    model's own gets one warning.
     """
+    warned = []
 
     def run(prompts, trainer):
         tokenizer = getattr(trainer, "processing_class", None) or getattr(trainer, "tokenizer", None)
@@ -42,10 +50,11 @@ def rollout_func(
             if value is not None
             else (getattr(args, name, None) if getattr(args, name, None) is not None else default)
         )
+        sampling_temperature = pick(temperature, "temperature", 1.0)
         rollouts = sampler.sample(
             prompt_ids,
             max_new_tokens=pick(max_new_tokens, "max_completion_length", 128),
-            temperature=pick(temperature, "temperature", 1.0),
+            temperature=sampling_temperature,
             top_p=pick(top_p, "top_p", 1.0),
             top_k=pick(top_k, "top_k", 0) or 0,
             stop_token_ids=stops or None,
@@ -53,6 +62,13 @@ def rollout_func(
         if rollouts.logprobs is None:
             raise ValueError(
                 "this sampler reported no log-probabilities for its samples, which TRL's contract requires"
+            )
+        if rollouts.logprobs_are_raw and sampling_temperature != 1.0 and not warned:
+            warned.append(True)
+            warnings.warn(
+                f"the sampler reports the model's own log-probabilities, but the samples are drawn at temperature {sampling_temperature}: TRL compares them with log-probabilities at that temperature. Use a sampler that reports them after the temperature.",
+                RuntimeWarning,
+                stacklevel=2,
             )
         return {
             "prompt_ids": rollouts.prompt_ids,

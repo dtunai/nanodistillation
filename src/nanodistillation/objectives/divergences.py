@@ -65,13 +65,16 @@ def add_tail_bucket(log_probs: torch.Tensor) -> torch.Tensor:
     return torch.cat([log_probs, torch.log(-torch.expm1(log_sum))], dim=-1)
 
 
-def _on_support(
+def support_divergence(
     student_lp: torch.Tensor,
     teacher_lp: torch.Tensor,
     add_tail: bool,
     alpha: float,
     pointwise_clip: float | None = None,
 ) -> torch.Tensor:
+    """Divergence on a few tokens of the vocabulary, given both models' log-probabilities `[..., K]` of them. With
+    `add_tail` one more category holds each model's mass outside the K; without it both are renormalized on the K.
+    A log-probability below that of 1e-30, a token a model did not report included, counts as 1e-30."""
     floor = math.log(1e-30)
     student_lp = student_lp.clamp_min(floor)
     teacher_lp = teacher_lp.clamp_min(floor)
@@ -81,3 +84,6 @@ def _on_support(
         student_lp = student_lp - torch.logsumexp(student_lp, dim=-1, keepdim=True)
         teacher_lp = teacher_lp - torch.logsumexp(teacher_lp, dim=-1, keepdim=True)
     return divergence(student_lp, teacher_lp, alpha, pointwise_clip)
+
+
+_on_support = support_divergence  # the name it had before it was public

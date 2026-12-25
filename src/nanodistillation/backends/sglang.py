@@ -12,6 +12,14 @@ reported position has no predecessor in the scored range, so this client reads t
 `token_ids_logprob_rows` gives one list of token ids per scored position. That lets a served teacher be projected onto
 the student's own top-k tokens, which a vLLM teacher cannot do. SGLang takes it for one sequence per request.
 
+Prompt positions are scored at temperature 1 whatever the request says, so `score` refuses any other temperature.
+For sampled tokens SGLang reports the log-probability after the temperature (and before top-k and top-p), unless the
+server runs with the environment variable `SGLANG_RETURN_ORIGINAL_LOGPROB=1`, which makes it report the model's own.
+Say so with `original_logprobs=True`, so that the samples carry the right label.
+
+`update_weights_from_disk` is an admin route: SGLang answers it only when the server has `SGLANG_ADMIN_API_KEY` set
+and the request carries that key, which is `admin_api_key` here.
+
 The tests run this client against the fake server in `nanodistillation.testing`, which follows the shapes above.
 """
 
@@ -42,10 +50,14 @@ class SGLangServer:
         api_key: str | None = None,
         max_concurrent_requests: int = 8,
         lora_path: str | None = None,
+        original_logprobs: bool = False,
+        admin_api_key: str | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self.admin_headers = {"Authorization": f"Bearer {admin_api_key}"} if admin_api_key else self.headers
+        self.original_logprobs = original_logprobs
         self.max_concurrent_requests = max_concurrent_requests
         self.lora_path = lora_path
 
@@ -77,7 +89,10 @@ class SGLangServer:
             reported = (answer.get("meta_info") or {}).get("output_token_logprobs")
             logprobs.append(None if reported is None else [_value(e) for e in reported][: len(completion)])
         return Rollouts(
-            [list(p) for p in prompt_ids], completions, None if any(lp is None for lp in logprobs) else logprobs
+            [list(p) for p in prompt_ids],
+            completions,
+            None if any(lp is None for lp in logprobs) else logprobs,
+            logprobs_are_raw=self.original_logprobs,
         )
 
     def score(
@@ -86,7 +101,9 @@ class SGLangServer:
         if dense:
             raise NotImplementedError("an SGLang server returns log-probabilities of chosen tokens, not full logits")
         if temperature != 1.0:
-            raise NotImplementedError("scoring at a temperature other than 1 is not implemented for SGLang")
+            raise NotImplementedError(
+                "an SGLang server reports prompt log-probabilities at temperature 1 only; use an objective at temperature 1, or a teacher in this process"
+            )
 
         def send(index):
             prompt, completion = list(prompt_ids[index]), list(completion_ids[index])
@@ -129,9 +146,12 @@ class SGLangServer:
 
     def update_weights_from_disk(self, model_path: str, **extra) -> dict:
         """Ask the server to reload weights of the same architecture from a path it can read. Fields as in SGLang's
-        `UpdateWeightFromDiskReqInput`. The server must be started with an admin key if it requires one."""
+        `UpdateWeightFromDiskReqInput`. Sent with the admin key."""
         return post_json(
-            f"{self.base_url}/update_weights_from_disk", {"model_path": model_path, **extra}, self.timeout, self.headers
+            f"{self.base_url}/update_weights_from_disk",
+            {"model_path": model_path, **extra},
+            self.timeout,
+            self.admin_headers,
         )
 
     def load_lora_adapter(self, lora_name: str, lora_path: str) -> dict:

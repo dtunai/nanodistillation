@@ -331,3 +331,38 @@ def test_the_published_forms(student, tokenizer, rows):
     assert (
         torch.isfinite(loss) and metrics["distilled_fraction"] == 1.0
     )  # failures get the sibling's solution, successes their feedback
+
+
+class _ShortTeacher:
+    """A teacher that answers for one position fewer than the longest completion has, as a server does when the
+    sequence does not fit its context."""
+
+    capabilities = frozenset({"score", "top_k"})
+
+    def __init__(self, drop_tokens_at=None):
+        self.drop_tokens_at = drop_tokens_at
+
+    def score(self, prompt_ids, completion_ids, *, top_k=0, **_):
+        from nanodistillation.signals import TeacherSignal
+
+        longest = max(len(c) for c in completion_ids)
+        cut = longest if self.drop_tokens_at is not None else longest - 1
+        ids = [[[3, 4] for _ in c[:cut]] for c in completion_ids]
+        lps = [[[-0.5, -1.5] for _ in c[:cut]] for c in completion_ids]
+        if self.drop_tokens_at is not None:
+            ids[0][self.drop_tokens_at], lps[0][self.drop_tokens_at] = [], []
+        return TeacherSignal.from_lists(ids, lps, [[-1.0] * len(c[:cut]) for c in completion_ids])
+
+
+def test_a_teacher_that_answers_short_is_an_error(student, tokenizer, rows):
+    torch.manual_seed(0)
+    with pytest.raises(ValueError, match="cuts a sequence short"):
+        distill_step(student, tokenizer, rows, nd.get("opd"), teacher=_ShortTeacher(), max_completion_length=5)
+
+
+def test_a_position_without_teacher_tokens_is_an_error_not_a_zero(student, tokenizer, rows):
+    torch.manual_seed(0)
+    with pytest.raises(ValueError, match="reported no tokens at 1 of"):
+        distill_step(
+            student, tokenizer, rows, nd.get("opd_topk", top_k=2), teacher=_ShortTeacher(0), max_completion_length=5
+        )

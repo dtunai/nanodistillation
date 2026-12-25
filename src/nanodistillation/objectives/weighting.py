@@ -32,4 +32,5 @@ def reduce(per_token: torch.Tensor, mask: torch.Tensor, skip_first: int = 0) -> 
     mask = mask.clone()
     if skip_first:
         mask[:, :skip_first] = False
-    return (per_token * mask).sum() / mask.sum().clamp_min(1)
+    # `where`, not a product: a padded position may hold anything, and a number that is not finite times zero is not zero
+    return torch.where(mask, per_token, torch.zeros_like(per_token)).sum() / mask.sum().clamp_min(1)

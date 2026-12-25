@@ -1,6 +1,11 @@
 """A small HTTP server that answers, from a model in this process, the parts of vLLM's and SGLang's APIs this library
 uses. It exists for tests and for trying a method on a laptop. It is not a server to deploy, and it is only as right as
 the documented request and response shapes it was written from.
+
+It follows the real servers in what their numbers mean, not only in their shapes. Log-probabilities at prompt
+positions are at temperature 1 whatever the request says, on both. For sampled tokens vLLM reports the model's own
+log-probabilities (`--logprobs-mode raw_logprobs`, its default) and SGLang those after the temperature, unless it runs
+with `SGLANG_RETURN_ORIGINAL_LOGPROB=1`; `vllm_logprobs_mode` and `sglang_original_logprobs` choose the other behaviour.
 """
 
 from __future__ import annotations
@@ -24,8 +29,14 @@ class FakeServer:
         host: str = "127.0.0.1",
         port: int = 0,
         tokenizer=None,
+        vllm_logprobs_mode: str = "raw_logprobs",
+        sglang_original_logprobs: bool = False,
     ):
         self.local = LocalModel(model, pad_token_id, eos_token_id)
+        self.vllm_local = LocalModel(
+            model, pad_token_id, eos_token_id, "raw" if vllm_logprobs_mode == "raw_logprobs" else "processed"
+        )
+        self.sglang_original_logprobs = sglang_original_logprobs
         self.name, self.tokenizer = name, tokenizer  # with a tokenizer the server also answers `/tokenize`
         self.requests: list[tuple[str, dict]] = []
         self._lock = threading.Lock()
@@ -122,7 +133,7 @@ class FakeServer:
             choice = {"index": index, "text": "", "finish_reason": "length"}
             k = payload.get("prompt_logprobs")
             if k is not None:
-                logp = self._position_logprobs(ids, float(payload.get("temperature") or 1.0))
+                logp = self._position_logprobs(ids)  # prompt positions pass through no sampling processor
                 entries = [None]
                 for i in range(1, len(ids)):
                     order = torch.argsort(logp[i], descending=True)
@@ -138,7 +149,7 @@ class FakeServer:
                         }
                     entries.append(entry)
                 choice["prompt_logprobs"] = entries
-            rollout = self.local.sample(
+            rollout = self.vllm_local.sample(
                 [ids],
                 max_new_tokens=int(payload.get("max_tokens") or 16),
                 temperature=float(payload.get("temperature") or 1.0),
@@ -180,10 +191,11 @@ class FakeServer:
             }
             output_ids: list[int] = []
             if max_new > 0:
+                temperature = float(params.get("temperature", 1.0))
                 rollout = self.local.sample(
                     [ids],
                     max_new_tokens=max_new,
-                    temperature=float(params.get("temperature", 1.0)),
+                    temperature=temperature,
                     top_p=float(params.get("top_p", 1.0)),
                     top_k=int(params.get("top_k", 0) or 0),
                     stop_token_ids=params.get("stop_token_ids"),
@@ -191,9 +203,11 @@ class FakeServer:
                 output_ids = rollout.completion_ids[0]
                 meta["completion_tokens"] = len(output_ids)
                 if payload.get("return_logprob"):
-                    meta["output_token_logprobs"] = [
-                        [lp, t, None] for lp, t in zip(rollout.logprobs[0], output_ids, strict=True)
-                    ]
+                    reported = rollout.logprobs[0]  # the model's own
+                    if not self.sglang_original_logprobs:  # after the temperature, before top-k and top-p
+                        logp = self._position_logprobs(ids + output_ids, temperature)
+                        reported = [float(logp[len(ids) + j, t]) for j, t in enumerate(output_ids)]
+                    meta["output_token_logprobs"] = [[lp, t, None] for lp, t in zip(reported, output_ids, strict=True)]
             start = payload.get("logprob_start_len", -1)
             start = -1 if start is None else int(start)
             if payload.get("return_logprob") and start >= 0:
