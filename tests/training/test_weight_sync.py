@@ -233,6 +233,7 @@ def _ddp_sync_worker(rank: int, world_size: int, port: int, teacher_url: str, sa
         trainer.train()
         if rank == 0:
             torch.save([p.detach().clone() for p in student.parameters()], os.path.join(result_dir, "student.pt"))
+        dist.barrier()
     finally:
         dist.destroy_process_group()
 

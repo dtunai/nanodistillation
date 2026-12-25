@@ -41,7 +41,9 @@ class SelfTeacher:
             self.model = student
         else:
             copied = copy.deepcopy(unwrap_model(student)).requires_grad_(False)
-            if hasattr(copied, "gradient_checkpointing_disable"):
+            if hasattr(copied, "activation_checkpointing_disable"):
+                copied.activation_checkpointing_disable()
+            elif hasattr(copied, "gradient_checkpointing_disable"):
                 copied.gradient_checkpointing_disable()
             if device is not None:
                 copied = copied.to(device)

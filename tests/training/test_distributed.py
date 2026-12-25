@@ -277,6 +277,7 @@ def _ddp_step_worker(rank: int, world_size: int, port: int, result_dir: str):
         grads = [p.grad.detach().clone() for p in base.parameters() if p.grad is not None]
         assert grads and any(g.abs().sum() > 0 for g in grads)
         torch.save(grads, os.path.join(result_dir, f"grads_{rank}.pt"))
+        dist.barrier()
     finally:
         dist.destroy_process_group()
 
@@ -371,6 +372,7 @@ def _ddp_trainer_worker(rank: int, world_size: int, port: int, server_url: str, 
             [p.detach().clone() for p in student_srv.parameters()],
             os.path.join(result_dir, f"srv_{rank}.pt"),
         )
+        dist.barrier()
     finally:
         dist.destroy_process_group()
 
