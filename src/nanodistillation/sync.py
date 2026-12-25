@@ -21,11 +21,13 @@ import atexit
 import os
 import shutil
 import tempfile
+import warnings
 from collections.abc import Sequence
 from pathlib import Path
 
 import torch
 
+from .backends.http import ServerError
 from .backends.sglang import SGLangServer
 from .backends.vllm import VLLMServer
 from .distributed import dist_info, full_param_tensor, full_params_context, model_input_device, unwrap_model
@@ -50,10 +52,29 @@ def _is_peft_model(model) -> bool:
     return hasattr(unwrap_model(model), "peft_config")
 
 
-def _default_staging_root() -> tuple[Path, bool]:
-    """Create a private staging root, preferring Linux `/dev/shm` RAM disk when writable."""
+def _estimate_checkpoint_bytes(model, lora: bool) -> int:
+    """Rough upper bound on the bytes a staging checkpoint will occupy on disk."""
+    unwrapped = unwrap_model(model)
+    params = unwrapped.parameters()
+    if lora:
+        total = sum(p.numel() * p.element_size() for p in params if p.requires_grad)
+        return max(total * 3, 64 * 1024 * 1024)  # at least 64 MiB safety margin
+    total = sum(p.numel() * p.element_size() for p in params)
+    # Two checkpoints overlap briefly during rotation before the previous step folder is removed.
+    return max(int(total * 2.5), 256 * 1024 * 1024)
+
+
+def _default_staging_root(needed_bytes: int = 0) -> tuple[Path, bool]:
+    """Create a private staging root, preferring Linux `/dev/shm` RAM disk only when it has enough free space
+    (Docker/Kubernetes containers often mount `/dev/shm` at 64 MiB)."""
     shm = Path("/dev/shm")
-    base = str(shm) if shm.is_dir() and os.access(shm, os.W_OK) else None
+    base = None
+    if shm.is_dir() and os.access(shm, os.W_OK):
+        try:
+            if shutil.disk_usage(shm).free >= max(needed_bytes, 256 * 1024 * 1024):
+                base = str(shm)
+        except OSError:
+            base = None
     return Path(tempfile.mkdtemp(prefix="nanodistillation-sync-", dir=base)), True
 
 
@@ -122,6 +143,7 @@ class WeightSync:
         self._prev_stage: Path | None = None
         self._prev_sglang_lora: str | None = None
         self._nccl_clients: dict[str, object] = {}
+        self._warned_reset_cache = False
         atexit.register(self.close)
 
     def _resolve_mode(self, model) -> str:
@@ -137,7 +159,7 @@ class WeightSync:
             "mode='auto' with mixed SGLang and vLLM full-weight servers is ambiguous; pass mode='lora' or separate WeightSync instances"
         )
 
-    def _ensure_staging_root(self, rank: int) -> Path:
+    def _ensure_staging_root(self, rank: int, needed_bytes: int = 0) -> Path:
         if self._staging_root is None:
             if self._user_staging is not None:
                 self._staging_root = self._user_staging
@@ -146,7 +168,7 @@ class WeightSync:
                     self._staging_root.mkdir(parents=True, exist_ok=True)
             else:
                 if rank == 0:
-                    self._staging_root, self._owns_staging = _default_staging_root()
+                    self._staging_root, self._owns_staging = _default_staging_root(needed_bytes)
                 else:
                     self._staging_root, self._owns_staging = Path(), False
                 if _dist_ready():
@@ -173,14 +195,30 @@ class WeightSync:
         return [server for url, server in unique_local.items() if first_owner[url] == rank]
 
     def _save_stage(self, model, stage_dir: Path, rank: int, accelerator=None) -> None:
-        state_dict = _extract_state_dict(model, accelerator)
-        if rank == 0:
-            stage_dir.mkdir(parents=True, exist_ok=True)
-            unwrapped = unwrap_model(model)
-            kwargs: dict = {"safe_serialization": True}
-            if state_dict is not None:
-                kwargs["state_dict"] = state_dict
-            unwrapped.save_pretrained(str(stage_dir), **kwargs)
+        if accelerator is not None:
+            state_dict = _extract_state_dict(model, accelerator)
+            if rank == 0:
+                stage_dir.mkdir(parents=True, exist_ok=True)
+                kwargs: dict = {"safe_serialization": True}
+                if state_dict is not None:
+                    kwargs["state_dict"] = state_dict
+                unwrap_model(model).save_pretrained(str(stage_dir), **kwargs)
+            return
+        # Enter full_params_context once across all ranks so hand-written FSDP v1 / DeepSpeed ZeRO-3 / FSDP2 loops
+        # without `accelerator` materialize full weights in a single collective before rank 0 writes the checkpoint.
+        with full_params_context(model) as unwrapped:
+            has_dtensor = any(hasattr(p, "full_tensor") for p in unwrapped.parameters())
+            state_dict = (
+                {name: full_param_tensor(param).cpu() for name, param in unwrapped.state_dict().items()}
+                if has_dtensor
+                else None
+            )
+            if rank == 0:
+                stage_dir.mkdir(parents=True, exist_ok=True)
+                kwargs = {"safe_serialization": True}
+                if state_dict is not None:
+                    kwargs["state_dict"] = state_dict
+                unwrapped.save_pretrained(str(stage_dir), **kwargs)
 
     def _sync_disk(self, model, rank: int, accelerator=None) -> None:
         for server in self.servers:
@@ -188,7 +226,7 @@ class WeightSync:
                 raise NotImplementedError(
                     "mode='disk' uses SGLang's /update_weights_from_disk; for VLLMServer use mode='lora' or mode='nccl'"
                 )
-        root = self._ensure_staging_root(rank)
+        root = self._ensure_staging_root(rank, _estimate_checkpoint_bytes(model, lora=False))
         self._version += 1
         stage_dir = root / f"step_{self._version}"
         self._save_stage(model, stage_dir, rank, accelerator)
@@ -204,7 +242,7 @@ class WeightSync:
         self._prev_stage = stage_dir
 
     def _sync_lora(self, model, rank: int, accelerator=None) -> None:
-        root = self._ensure_staging_root(rank)
+        root = self._ensure_staging_root(rank, _estimate_checkpoint_bytes(model, lora=True))
         self._version += 1
         stage_dir = root / f"lora_{self._version}"
         self._save_stage(model, stage_dir, rank, accelerator)
@@ -218,7 +256,19 @@ class WeightSync:
                     server.unload_lora_adapter(self._prev_sglang_lora)
             else:
                 server.load_lora_adapter(self.lora_name, str(stage_dir), load_inplace=True)
-                server.reset_prefix_cache()
+                try:
+                    server.reset_prefix_cache()
+                except ServerError as error:
+                    if "answered 404" not in str(error) and "answered 405" not in str(error):
+                        raise
+                    if not self._warned_reset_cache:
+                        self._warned_reset_cache = True
+                        warnings.warn(
+                            f"vLLM server {server.base_url} has no /reset_prefix_cache route (set "
+                            f"VLLM_SERVER_DEV_MODE=1 on the server if you want prefix cache resets): {error}",
+                            RuntimeWarning,
+                            stacklevel=2,
+                        )
         _barrier()
 
         # Update every rank's client routing so subsequent sample() calls use the freshly loaded adapter.
@@ -262,6 +312,11 @@ class WeightSync:
         owned = self._owned_servers(rank)
         if state_dict is not None:
             if owned:
+                if not state_dict:
+                    raise RuntimeError(
+                        "FSDP FULL_STATE_DICT materializes weights on rank 0 only; pass all vLLM NCCL servers to "
+                        "WeightSync on rank 0 (or use a single shared server URL)"
+                    )
                 device = model_input_device(model)
                 for server in owned:
                     assert isinstance(server, VLLMServer)

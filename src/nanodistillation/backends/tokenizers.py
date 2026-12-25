@@ -18,7 +18,8 @@ def check_tokenizer(server, tokenizer, texts=None) -> None:
     and nothing else would say so. The texts compared are a few fixed strings and the tokenizer's special tokens, or
     `texts`. Equal ids on them are evidence of one tokenizer, not proof. `server` is anything with `tokenize(text)`.
     """
-    for text in [*PROBES, *tokenizer.all_special_tokens] if texts is None else texts:
+    probes = list(dict.fromkeys(t for t in ([*PROBES, *tokenizer.all_special_tokens] if texts is None else texts) if t))
+    for text in probes:
         ours, theirs = list(tokenizer(text, add_special_tokens=False)["input_ids"]), server.tokenize(text)
         if ours != theirs:
             raise ValueError(

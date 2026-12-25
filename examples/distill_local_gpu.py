@@ -97,6 +97,10 @@ def main() -> None:
     if not torch.cuda.is_available():
         raise SystemExit("CUDA GPU not detected. Run this example on a machine with NVIDIA GPU(s).")
     rank, local_rank, world_size = dist_info()
+    if world_size > 1 and args.student_device == "auto":
+        raise SystemExit(
+            "--student-device auto (device_map='auto') cannot be combined with torchrun DDP; use FSDP or single-process."
+        )
     use_bf16 = torch.cuda.is_bf16_supported()
     # With fp16=True (GPUs without bfloat16), keep trainable student weights in float32 for GradScaler.
     student_dtype = torch.bfloat16 if use_bf16 else torch.float32
@@ -135,6 +139,7 @@ def main() -> None:
         bf16=use_bf16,
         fp16=not use_bf16,
         gradient_checkpointing=args.gradient_checkpointing,
+        gradient_checkpointing_kwargs={"use_reentrant": False} if args.gradient_checkpointing else None,
         ddp_find_unused_parameters=False,
         logging_steps=1,
         save_strategy="steps",

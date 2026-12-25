@@ -127,8 +127,11 @@ class SGLangServer:
                 rows = (meta.get(key) or [])[-n:] if n else []
                 for t, row in enumerate(rows):
                     for entry in row or []:
-                        if entry[1] not in ids[t]:
-                            ids[t].append(int(entry[1]))
+                        if entry is None or entry[1] is None:
+                            continue
+                        token = int(entry[1])
+                        if token not in ids[t]:
+                            ids[t].append(token)
                             lps[t].append(_value(entry))
             return ids, lps, actual
 

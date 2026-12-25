@@ -40,6 +40,7 @@ of Hugging Face `model.generate`, with weights synced every `--sync-sampler-step
 from __future__ import annotations
 
 import argparse
+import os
 
 import torch
 from datasets import load_dataset
@@ -68,8 +69,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sampler-backend", choices=("sglang", "vllm"), default="sglang")
     parser.add_argument(
         "--sampler-admin-api-key",
-        default=None,
-        help="Admin API key for SGLang /update_weights_from_disk (`SGLANG_ADMIN_API_KEY` on the server).",
+        default=os.environ.get("SGLANG_ADMIN_API_KEY"),
+        help="Admin API key for SGLang /update_weights_from_disk (defaults to $SGLANG_ADMIN_API_KEY).",
     )
     parser.add_argument(
         "--sync-sampler-steps",
@@ -178,6 +179,7 @@ def main() -> None:
         bf16=use_bf16,
         fp16=not use_bf16,
         gradient_checkpointing=args.gradient_checkpointing,
+        gradient_checkpointing_kwargs={"use_reentrant": False} if args.gradient_checkpointing else None,
         fsdp=args.fsdp or None,
         ddp_find_unused_parameters=False,
         logging_steps=1,

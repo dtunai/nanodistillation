@@ -101,3 +101,60 @@ def test_served_sampling_reports_its_own_logprobs(flavour, teacher, prompts, ser
     scored = LocalModel(teacher, PAD, EOS).score(prompts, rollouts.completion_ids)
     for b, lps in enumerate(rollouts.logprobs):
         assert torch.allclose(scored.actual_logprobs[b, : len(lps)].cpu(), torch.tensor(lps), atol=1e-4)
+
+
+def test_sglang_and_vllm_score_tolerate_null_entries(monkeypatch):
+    sg = SGLangServer("http://unused")
+    monkeypatch.setattr(
+        sg,
+        "_generate",
+        lambda payload: {
+            "meta_info": {
+                "input_token_logprobs": [[None, 2, None], [-0.5, 3, None]],
+                "input_top_logprobs": [None, [None, [-0.5, 3, None], [-1.0, None, None]]],
+            }
+        },
+    )
+    sig_sg = sg.score([[2]], [[3]], top_k=2)
+    assert sig_sg.token_ids.tolist() == [[[3]]]
+    assert math.isclose(sig_sg.actual_logprobs[0, 0].item(), -0.5, abs_tol=1e-6)
+
+    vllm = VLLMServer("http://unused", model="m")
+    monkeypatch.setattr(
+        "nanodistillation.backends.vllm.post_json",
+        lambda url, payload, timeout, headers: {
+            "choices": [
+                {
+                    "index": 0,
+                    "prompt_logprobs": [
+                        None,
+                        {"3": {"logprob": None, "rank": None}, "4": {"logprob": -0.25, "rank": 1}},
+                    ],
+                }
+            ]
+        },
+    )
+    sig_vllm = vllm.score([[2]], [[3]], top_k=2)
+    assert sig_vllm.actual_logprobs[0, 0].item() == -math.inf
+    assert math.isclose(sig_vllm.logprobs[0, 0, 1].item(), -0.25, abs_tol=1e-6)
+
+
+def test_rollout_logprobs_length_mismatch_raises_clear_error(student, teacher, tokenizer, rows):
+    import nanodistillation as nd
+    from nanodistillation.backends.protocols import Rollouts
+
+    bad = Rollouts(
+        prompt_ids=[[2, 5]],
+        completion_ids=[[3, 4, 5]],
+        logprobs=[[-0.5, -0.6]],  # only 2 logprobs for 3 tokens
+        logprobs_are_raw=True,
+    )
+    with pytest.raises(ValueError, match="log-probabilities"):
+        nd.distill_step(
+            student,
+            tokenizer,
+            [rows[0]],
+            nd.get("opd"),
+            teacher=LocalModel(teacher, PAD, EOS),
+            rollouts=bad,
+        )

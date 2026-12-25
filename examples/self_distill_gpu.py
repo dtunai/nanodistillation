@@ -151,6 +151,7 @@ def main() -> None:
         bf16=use_bf16,
         fp16=not use_bf16,
         gradient_checkpointing=args.gradient_checkpointing,
+        gradient_checkpointing_kwargs={"use_reentrant": False} if args.gradient_checkpointing else None,
         fsdp=args.fsdp or None,
         ddp_find_unused_parameters=False,
         logging_steps=1,

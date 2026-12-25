@@ -50,6 +50,8 @@ def measure(mode: str, rows: int, vocabulary: int, alpha: float, dtype: torch.dt
         last_loss = float(loss.mean())
 
     peak_extra = torch.cuda.max_memory_allocated(device) - baseline
+    del student, teacher, loss
+    torch.cuda.empty_cache()
     return {
         "forward_ms": fwd_ms / iters,
         "backward_ms": bwd_ms / iters,

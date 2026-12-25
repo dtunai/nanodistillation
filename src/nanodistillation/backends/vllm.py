@@ -27,6 +27,10 @@ from .http import ServerError, get_json, post_control, post_json
 from .protocols import Rollouts
 
 
+def _logprob(value) -> float:
+    return -math.inf if value is None or (isinstance(value, float) and math.isnan(value)) else float(value)
+
+
 class VLLMServer:
     capabilities = frozenset({"sample", "score", "top_k", "rollout_logprobs"})
 
@@ -123,11 +127,13 @@ class VLLMServer:
             reported = choice["prompt_logprobs"]
             for position in range(len(prompt), len(sequence)):
                 entry = (reported[position] if position < len(reported) else None) or {}
-                items = sorted(entry.items(), key=lambda item: item[1].get("rank", 0))[:k]
+                items = sorted(entry.items(), key=lambda item: 0 if item[1].get("rank") is None else item[1]["rank"])[
+                    :k
+                ]
                 seq_ids.append([int(token) for token, _ in items])
-                seq_lps.append([-math.inf if math.isnan(item["logprob"]) else item["logprob"] for _, item in items])
+                seq_lps.append([_logprob(item.get("logprob")) for _, item in items])
                 real = entry.get(str(sequence[position]))
-                seq_actual.append(-math.inf if real is None or math.isnan(real["logprob"]) else real["logprob"])
+                seq_actual.append(-math.inf if real is None else _logprob(real.get("logprob")))
             ids.append(seq_ids), lps.append(seq_lps), actual.append(seq_actual)
         return TeacherSignal.from_lists(ids, lps, actual)
 

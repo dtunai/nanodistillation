@@ -187,12 +187,17 @@ class NanoDistillationTrainer(Trainer):
                     RuntimeWarning,
                     stacklevel=2,
                 )
-        for name, scorer in (
-            (teacher.teachers.items() if isinstance(teacher, Router) else [("the teacher", teacher)])
-            if check_teacher_tokenizer and self.is_world_process_zero()
-            else ()
-        ):
+        to_check = list(teacher.teachers.items()) if isinstance(teacher, Router) else [("the teacher", teacher)]
+        if sampler is not None:
+            to_check.append(("the sampler", sampler))
+        checked_urls: set[str] = set()
+        for name, scorer in to_check if check_teacher_tokenizer and self.is_world_process_zero() else ():
             if hasattr(scorer, "tokenize"):
+                url = getattr(scorer, "base_url", None)
+                if url is not None and url in checked_urls:
+                    continue
+                if url is not None:
+                    checked_urls.add(url)
                 try:
                     check_tokenizer(scorer, tokenizer)
                 except ServerError as error:

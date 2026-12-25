@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import socket
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -17,7 +19,8 @@ from transformers import TrainingArguments
 
 from conftest import EOS, PAD, make_model, make_tokenizer
 from nanodistillation import NanoDistillationTrainer, WeightSync, sync_weights
-from nanodistillation.backends import SGLangServer, VLLMServer
+from nanodistillation import sync as sync_mod
+from nanodistillation.backends import ServerError, SGLangServer, VLLMServer
 from nanodistillation.backends.http import post_control
 from nanodistillation.testing import FakeServer
 
@@ -152,7 +155,10 @@ def test_trainer_sync_sampler_steps_end_to_end(student, teacher, tokenizer, rows
         )
 
     rollout_model = make_model(2)  # intentionally starts with different weights than student
-    with FakeServer(teacher, PAD, EOS, tokenizer=tokenizer) as t_srv, FakeServer(rollout_model, PAD, EOS) as s_srv:
+    with (
+        FakeServer(teacher, PAD, EOS, tokenizer=tokenizer) as t_srv,
+        FakeServer(rollout_model, PAD, EOS, tokenizer=tokenizer) as s_srv,
+    ):
         args = TrainingArguments(
             output_dir=str(tmp_path / "run"),
             max_steps=2,
@@ -238,7 +244,7 @@ def test_ddp_weight_sync_updates_shared_server_once_per_step():
     rollout_model = make_model(2)
     with (
         FakeServer(teacher, PAD, EOS, tokenizer=tokenizer) as t_srv,
-        FakeServer(rollout_model, PAD, EOS) as s_srv,
+        FakeServer(rollout_model, PAD, EOS, tokenizer=tokenizer) as s_srv,
         tempfile.TemporaryDirectory() as tmp,
     ):
         mp.spawn(_ddp_sync_worker, args=(2, port, t_srv.base_url, s_srv.base_url, tmp), nprocs=2, join=True)
@@ -248,3 +254,86 @@ def test_ddp_weight_sync_updates_shared_server_once_per_step():
         trained = torch.load(os.path.join(tmp, "student.pt"), weights_only=True)
         for a, b in zip(trained, s_srv.local.model.parameters()):
             assert torch.allclose(a, b)
+
+
+def test_default_staging_root_skips_small_dev_shm(monkeypatch):
+    monkeypatch.setattr(os, "access", lambda p, m: True)
+    monkeypatch.setattr(sync_mod.Path, "is_dir", lambda self: str(self) == "/dev/shm")
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: SimpleNamespace(total=64 * 1024**2, used=0, free=64 * 1024**2))
+    root, owns = sync_mod._default_staging_root(needed_bytes=512 * 1024**2)
+    try:
+        assert owns is True
+        assert not str(root).startswith("/dev/shm")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_vllm_lora_sync_tolerates_404_on_reset_prefix_cache(student, teacher, tmp_path, monkeypatch):
+    with FakeServer(teacher, PAD, EOS) as server:
+        vllm = VLLMServer(server.base_url)
+
+        def fail_404():
+            raise ServerError(f"{vllm.base_url}/reset_prefix_cache answered 404: Not Found")
+
+        monkeypatch.setattr(vllm, "reset_prefix_cache", fail_404)
+        with WeightSync(vllm, mode="lora", staging_dir=tmp_path) as syncer:
+            with pytest.warns(RuntimeWarning, match="no /reset_prefix_cache"):
+                syncer.sync(student)
+            # Warning fires once, not on every step.
+            syncer.sync(student)
+            assert vllm.model == "nanodistillation_student"
+
+
+def test_trainer_checks_served_sampler_tokenizer(student, teacher, tokenizer, rows, tmp_path):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    # A tokenizer with swapped special-token ids so check_tokenizer fails on the sampler.
+    vocab = {"<pad>": PAD, "<eos>": 2, "<bos>": EOS, **{f"w{i}": i for i in range(3, 48)}}
+    inner = Tokenizer(models.WordLevel(vocab, unk_token="<pad>"))
+    inner.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    wrong_tok = PreTrainedTokenizerFast(tokenizer_object=inner, pad_token="<pad>", eos_token="<eos>", bos_token="<bos>")
+
+    with (
+        FakeServer(teacher, PAD, EOS, tokenizer=tokenizer) as t_srv,
+        FakeServer(student, PAD, EOS, tokenizer=wrong_tok) as s_srv,
+    ):
+        args = TrainingArguments(output_dir=str(tmp_path), max_steps=1, use_cpu=True, report_to=[], save_strategy="no")
+        with pytest.raises(ValueError, match="disagree"):
+            NanoDistillationTrainer(
+                student,
+                args,
+                rows,
+                tokenizer,
+                "opd_topk",
+                teacher=SGLangServer(t_srv.base_url),
+                sampler=SGLangServer(s_srv.base_url),
+            )
+
+
+def test_save_stage_uses_full_params_context_without_accelerator(student, teacher, tmp_path, monkeypatch):
+    entered = []
+    orig = sync_mod.full_params_context
+
+    @contextlib.contextmanager
+    def spy_context(model):
+        entered.append(model)
+        with orig(model) as unwrapped:
+            yield unwrapped
+
+    monkeypatch.setattr(sync_mod, "full_params_context", spy_context)
+    with FakeServer(teacher, PAD, EOS) as server:
+        sync_weights(student, SGLangServer(server.base_url), staging_dir=tmp_path)
+    assert entered == [student]
+
+
+def test_nccl_sync_raises_on_empty_fsdp_state_dict(student):
+    class EmptyFSDPAccelerator:
+        state = SimpleNamespace(fsdp_plugin=object(), deepspeed_plugin=None)
+
+        def get_state_dict(self, model):
+            return {}
+
+    vllm = VLLMServer("http://127.0.0.1:8001", model="dummy")
+    with WeightSync(vllm, mode="nccl") as syncer, pytest.raises(RuntimeError, match="FULL_STATE_DICT"):
+        syncer.sync(student, accelerator=EmptyFSDPAccelerator())

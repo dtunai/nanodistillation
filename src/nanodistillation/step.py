@@ -294,7 +294,12 @@ def distill_step(
             extra = {"use_cache": False} if hasattr(getattr(unwrap_model(student), "config", None), "use_cache") else {}
             zero = student(input_ids=dummy, attention_mask=torch.ones_like(dummy), **extra).logits.sum() * 0.0
         else:
-            zero = sum(p.sum() for p in student.parameters() if p.requires_grad) * 0.0
+            trainable = [p for p in student.parameters() if p.requires_grad]
+            zero = (
+                sum(p.sum() for p in trainable) * 0.0
+                if trainable
+                else torch.tensor(0.0, device=model_input_device(student))
+            )
         return zero, {**metrics, "loss": 0.0}
     kept_completions = prepared.kept_completions
 
@@ -312,6 +317,10 @@ def distill_step(
         rollout_logprobs = torch.zeros(mask.shape, device=student_logits.device)
         for b, i in enumerate(keep):
             values = rollouts.logprobs[i]
+            if len(values) != len(kept_completions[b]):
+                raise ValueError(
+                    f"rollout {i} has {len(values)} log-probabilities for {len(kept_completions[b])} completion tokens"
+                )
             rollout_logprobs[b, : len(values)] = torch.tensor(values, device=student_logits.device)
         rollout_logprobs = torch.nan_to_num(rollout_logprobs, nan=0.0)
 
