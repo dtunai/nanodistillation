@@ -4,8 +4,6 @@ and on the token the student realized.
 
 from __future__ import annotations
 
-import math
-
 import torch
 
 from .. import kernels
@@ -88,10 +86,7 @@ def support_loss(
         raise ValueError(
             f"the teacher reported no tokens at {int(empty.sum())} of {int(mask.sum())} completion positions; a loss on its top tokens needs them at every one (check the server's answer, and that the sequence fits its context)"
         )
-    neg = torch.full_like(teacher_lp, -math.inf)
-    return support_divergence(
-        torch.where(valid, student_lp, neg), torch.where(valid, teacher_lp, neg), add_tail, alpha, pointwise_clip
-    )
+    return support_divergence(student_lp, teacher_lp, add_tail, alpha, pointwise_clip, valid=valid)
 
 
 def realized_logprob(logits: torch.Tensor, completion_ids: torch.Tensor, temperature: float = 1.0) -> torch.Tensor:

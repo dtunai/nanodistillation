@@ -120,11 +120,12 @@ def test_routed_teachers(student, teacher, tokenizer, rows):
 
 
 @pytest.mark.parametrize(
-    "name,kind", [("sdft", "base"), ("sdft", "ema"), ("sdft", "live"), ("opsd", "base"), ("sdft_paper", "ema")]
+    "name,kind",
+    [("sdft", "base"), ("sdft", "ema"), ("sdft", "live"), ("opsd", "base"), ("opsd", "live"), ("sdft_paper", "ema")],
 )
 def test_self_teaching_methods(name, kind, student, tokenizer, rows):
     torch.manual_seed(0)
-    method = nd.get(name, teacher_kind=kind) if name == "sdft" else nd.get(name)
+    method = nd.get(name, teacher_kind=kind) if name in {"sdft", "opsd"} else nd.get(name)
     self_teacher = SelfTeacher(student, PAD, EOS, kind=method.self_teacher)
     loss, metrics = distill_step(
         student, tokenizer, rows + [{"prompt": "w40 w41"}], method, teacher=self_teacher, max_completion_length=5

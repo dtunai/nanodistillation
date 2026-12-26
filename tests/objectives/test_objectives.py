@@ -171,3 +171,89 @@ def test_a_signal_from_server_lists():
     assert empty.mask.shape == (0, 0) and empty.token_ids is None
     with pytest.raises(ValueError, match="2 candidate tokens but 1 log-probabilities"):
         TeacherSignal.from_lists([[[5, 6]]], [[[-0.1]]], [[-0.1]])
+
+
+def test_off_policy_is_sampled_token_fixed_point_and_unbiased_gradient():
+    """With is_clip active and stale rollout_logprobs != student_logprobs, the reverse-KL advantage must use the
+    current student so that student == teacher has zero gradient and the unclipped expectation equals grad KL(p || q)."""
+    torch.manual_seed(7)
+    # 1) Exact fixed point when student == teacher != old policy (both per_token and per_token_on_logprobs).
+    s = torch.tensor([[[2.0, 0.5, -1.0]]], requires_grad=True)
+    ids = torch.tensor([[0]])
+    mask = torch.tensor([[True]])
+    sig = TeacherSignal.from_logits(s.detach().clone(), ids, mask)
+    old_lp = torch.tensor([[-1.5]])
+    obj = Objective(mode="sampled_token", is_clip=2.0)
+    loss = obj(s, ids, sig, rollout_logprobs=old_lp)
+    (g_logits,) = torch.autograd.grad(loss, s)
+    assert float(g_logits.abs().max()) < 1e-6
+
+    realized = torch.log_softmax(s, -1).gather(-1, ids.unsqueeze(-1)).squeeze(-1)
+    loss_lp = obj.per_token_on_logprobs(realized, sig, rollout_logprobs=old_lp).sum()
+    (g_lp,) = torch.autograd.grad(loss_lp, s)
+    assert float(g_lp.abs().max()) < 1e-6
+
+    # 2) Unclipped IS expectation over y ~ pi_old equals exact grad KL(pi_theta || pi_teacher).
+    student_logits = torch.randn(1, 1, 6, requires_grad=True)
+    teacher_logits = torch.randn(1, 1, 6)
+    old_logits = torch.randn(1, 1, 6)
+    exact = divergence(torch.log_softmax(student_logits, -1), torch.log_softmax(teacher_logits, -1), 1.0).sum()
+    (g_exact,) = torch.autograd.grad(exact, student_logits)
+
+    old_probs = torch.softmax(old_logits, -1)[0, 0]
+    old_log_probs = torch.log_softmax(old_logits, -1)[0, 0]
+    is_obj = Objective(mode="sampled_token", is_clip=1e6)  # unclipped regime
+    g_est = torch.zeros_like(student_logits)
+    for token in range(6):
+        tok = torch.tensor([[token]])
+        sig_tok = TeacherSignal.from_logits(teacher_logits, tok, torch.ones(1, 1, dtype=torch.bool))
+        l_tok = is_obj(student_logits, tok, sig_tok, rollout_logprobs=old_log_probs[token].reshape(1, 1))
+        (g_tok,) = torch.autograd.grad(l_tok, student_logits)
+        g_est += old_probs[token] * g_tok
+    assert torch.allclose(g_est, g_exact, atol=1e-5)
+
+
+def test_support_loss_preserves_gradients_on_confident_errors_and_excludes_padding():
+    """Finite student log-probs below log(1e-30) keep exact gradients, and -1 padded candidate slots never leak
+    probability mass or NaN gradients (including on masked-out completion positions)."""
+    # 1) Confident student error: log p_S(1) = -80 < log(1e-30), teacher concentrated on token 1.
+    s = torch.tensor([[[80.0, 0.0, 0.0]]], requires_grad=True)
+    t = torch.tensor([[[0.0, 20.0, 0.0]]])
+    mask = torch.tensor([[True]])
+    sig = TeacherSignal.from_logits(t, torch.tensor([[0]]), mask, keep_logits=False, top_k=2)
+    loss = Objective(mode="teacher_topk", alpha=0.0, top_k=2, add_tail=True)(s, torch.tensor([[0]]), sig)
+    (grad,) = torch.autograd.grad(loss, s)
+    assert torch.allclose(grad[0, 0], torch.tensor([1.0, -1.0, 0.0]), atol=1e-4)
+
+    # 2) Single valid candidate + two -1 padding slots with add_tail=False must renormalize to exact 0.0 loss.
+    s_one = torch.tensor([[[0.0, 0.0, 0.0]]], requires_grad=True)
+    sig_one = TeacherSignal(
+        actual_logprobs=torch.tensor([[-100.0]]),
+        mask=mask,
+        token_ids=torch.tensor([[[0, -1, -1]]]),
+        logprobs=torch.tensor([[[-100.0, -math.inf, -math.inf]]]),
+    )
+    loss_one = Objective(mode="teacher_topk", alpha=0.0, top_k=3, add_tail=False)(s_one, torch.tensor([[0]]), sig_one)
+    assert abs(float(loss_one)) < 1e-6
+
+    # 3) Ragged -1 candidate padding + all-(-1) masked completion position: finite loss and exact zero NaN gradients.
+    torch.manual_seed(3)
+    logits = torch.randn(2, 2, 6, requires_grad=True)
+    ragged_mask = torch.tensor([[True, True], [True, False]])
+    ragged_sig = TeacherSignal(
+        actual_logprobs=torch.tensor([[-0.5, -0.8], [-0.4, -math.inf]]),
+        mask=ragged_mask,
+        token_ids=torch.tensor([[[0, 1, 2], [3, -1, -1]], [[1, 4, -1], [-1, -1, -1]]]),
+        logprobs=torch.tensor(
+            [[[-0.5, -1.0, -2.0], [-0.8, -math.inf, -math.inf]], [[-0.4, -1.2, -math.inf], [-math.inf] * 3]]
+        ),
+    )
+    for alpha in (0.0, 0.5, 1.0):
+        for add_tail in (False, True):
+            out = Objective(mode="teacher_topk", alpha=alpha, top_k=3, add_tail=add_tail)(
+                logits, torch.zeros(2, 2, dtype=torch.long), ragged_sig
+            )
+            assert torch.isfinite(out), (alpha, add_tail)
+            (g,) = torch.autograd.grad(out, logits)
+            assert torch.isfinite(g).all(), (alpha, add_tail)
+            assert torch.equal(g[1, 1], torch.zeros(6)), (alpha, add_tail)

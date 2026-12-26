@@ -71,13 +71,40 @@ def support_divergence(
     add_tail: bool,
     alpha: float,
     pointwise_clip: float | None = None,
+    valid: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Divergence on a few tokens of the vocabulary, given both models' log-probabilities `[..., K]` of them. With
     `add_tail` one more category holds each model's mass outside the K; without it both are renormalized on the K.
-    A log-probability below that of 1e-30, a token a model did not report included, counts as 1e-30."""
+
+    `valid`: optional bool mask `[..., K]` marking real candidate slots; False entries are padding (kept at `-inf`,
+    zero probability, excluded from renormalization and the tail bucket).
+
+    A missing teacher log-probability on a valid slot (`-inf`, e.g. a sparse teacher that did not report a student
+    top-k token) is floored at `log(1e-30)` so reverse KL stays finite. Finite student log-probabilities are never
+    clamped, so gradients stay non-zero even on confident student errors (`log p < log(1e-30)`).
+    """
     floor = math.log(1e-30)
-    student_lp = student_lp.clamp_min(floor)
-    teacher_lp = teacher_lp.clamp_min(floor)
+    neg_inf = torch.full_like(teacher_lp, -math.inf)
+    if valid is not None:
+        any_valid = valid.any(dim=-1, keepdim=True)
+        # On padded completion positions with no valid candidates, put a detached 0.0 in slot 0 so logsumexp never
+        # sees an all-(-inf) row (whose backward is NaN) and no gradient leaks into student_lp.
+        dummy = torch.zeros_like(valid)
+        dummy[..., 0] = ~any_valid.squeeze(-1)
+        zero = torch.zeros_like(student_lp)
+        bad_student = valid & ~torch.isfinite(student_lp)
+        safe_student = (
+            torch.where(bad_student, torch.full_like(student_lp, floor), student_lp)
+            if bad_student.any()
+            else student_lp
+        )
+        student_lp = torch.where(valid, safe_student, torch.where(dummy, zero, neg_inf))
+        teacher_lp = torch.where(valid, teacher_lp.clamp_min(floor), torch.where(dummy, zero, neg_inf))
+    else:
+        bad_student = ~torch.isfinite(student_lp)
+        if bad_student.any():
+            student_lp = torch.where(bad_student, torch.full_like(student_lp, floor), student_lp)
+        teacher_lp = teacher_lp.clamp_min(floor)
     if add_tail:
         student_lp, teacher_lp = add_tail_bucket(student_lp), add_tail_bucket(teacher_lp)
     else:

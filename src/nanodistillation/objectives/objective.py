@@ -81,17 +81,21 @@ class Objective:
     ) -> torch.Tensor:
         tau = self.temperature  # the kernels divide the logits by it, so no tempered copy of the logits is made here
         if self.mode == "sampled_token":
+            # With importance clipping, `rollout_logprobs` is the stale behaviour policy pi_old for the IS ratio
+            # clip(pi_theta / pi_old), while the reverse-KL advantage must compare against the current student
+            # pi_theta so that the fixed point is exact pi_theta == pi_teacher (matching TRL's SDPOTrainer).
+            advantage_rollout = None if self.is_clip is not None else rollout_logprobs
             weights = None
             if self.position_weighting == "iw_opd":
                 behaviour = (
                     realized_logprob(student_logits.detach(), completion_ids, tau)
-                    if rollout_logprobs is None
-                    else rollout_logprobs
+                    if advantage_rollout is None
+                    else advantage_rollout
                 )
                 gap = torch.where(signal.mask, signal.actual_logprobs - behaviour, torch.zeros_like(behaviour)).detach()
                 weights = iw_opd_weights(gap, signal.mask, self.gamma, self.epsilon)
             loss = sampled_token_loss(
-                student_logits, completion_ids, signal, rollout_logprobs, weights, self.advantage_clip, tau
+                student_logits, completion_ids, signal, advantage_rollout, weights, self.advantage_clip, tau
             )
         elif self.mode == "student_topk":
             loss = student_topk_loss(
@@ -141,12 +145,13 @@ class Objective:
         if self.mode == "full_logits":
             raise NotImplementedError("full_logits needs the student's logits over the whole vocabulary")
         if self.mode == "sampled_token":
+            advantage_rollout = None if self.is_clip is not None else rollout_logprobs
             weights = None
             if self.position_weighting == "iw_opd":
-                behaviour = realized_logp.detach() if rollout_logprobs is None else rollout_logprobs
+                behaviour = realized_logp.detach() if advantage_rollout is None else advantage_rollout
                 gap = torch.where(signal.mask, signal.actual_logprobs - behaviour, torch.zeros_like(behaviour)).detach()
                 weights = iw_opd_weights(gap, signal.mask, self.gamma, self.epsilon)
-            loss = realized_token_loss(realized_logp, signal, rollout_logprobs, weights, self.advantage_clip)
+            loss = realized_token_loss(realized_logp, signal, advantage_rollout, weights, self.advantage_clip)
         else:
             if support_ids is None or support_logp is None:
                 raise ValueError(

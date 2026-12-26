@@ -36,6 +36,8 @@ a minor version may change the API.
 - The mean over the completion tokens multiplied padded positions by zero, which lets a NaN or an infinity through; it now leaves them out.
 - A teacher that answers for fewer positions than the completion has, or reports no tokens at a position, is an error that names its cause. Before, the first failed on a tensor shape and the second counted as a loss of zero.
 - The CUDA build passes scalars to the kernels as NumPy scalars, the form cuda.core documents, instead of ctypes scalars.
+- `Objective` with `mode="sampled_token"` and `is_clip` set (such as `sdpo`) now computes the reverse-KL advantage against the current student policy rather than the stale rollout policy, keeping the exact fixed point `student == teacher` and unbiased importance-sampled reverse-KL expectation on off-policy rollouts.
+- `support_divergence` / `support_loss` (`opd_topk`, `student_topk`, `sdft`, `sdpo_paper`) no longer clamp finite student log-probabilities at `log(1e-30)` (which zeroed gradients on confident errors) and keep `-1` padded candidate slots masked at `-inf` instead of turning them into `1e-30` probability mass.
 
 ### Changed
 

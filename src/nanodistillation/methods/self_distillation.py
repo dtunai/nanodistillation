@@ -43,15 +43,19 @@ def sdft_paper(
 
 
 @register("opsd")
-def opsd(pointwise_clip: float | None = None, template: str = "{prompt}\n\n{privileged_context}") -> Method:
+def opsd(
+    pointwise_clip: float | None = None,
+    teacher_kind: str = "base",
+    template: str = "{prompt}\n\n{privileged_context}",
+) -> Method:
     return Method(
         name="opsd",
         teacher="self",
-        self_teacher="base",
+        self_teacher=teacher_kind,
         view=PrivilegedContext(template=template),
         objective=Objective(mode="full_logits", alpha=0.0, pointwise_clip=pointwise_clip),
         columns=("prompt", "privileged_context"),
-        reference="Zhao and others, Self-Distilled Reasoner: On-Policy Self-Distillation for Large Language Models, arXiv 2601.18734 (version 4): the model at its initial weights, shown the problem and a reference solution, scores the student's own rollout; forward KL over the whole vocabulary, each vocabulary entry's term capped.",
+        reference="Zhao and others, Self-Distilled Reasoner: On-Policy Self-Distillation for Large Language Models, arXiv 2601.18734 (version 4): the model at its initial weights (or shared live weights), shown the problem and a reference solution, scores the student's own rollout; forward KL over the whole vocabulary, each vocabulary entry's term capped.",
         trl=None,
         notes="TRL has no trainer under this name. The paper gives no value for the cap, so it is off until set. The paper trains for about 100 steps and says longer training can collapse.",
     )
